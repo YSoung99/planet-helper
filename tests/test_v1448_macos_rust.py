@@ -53,8 +53,8 @@ class CrossPlatformRuntimeDiscoveryTests(unittest.TestCase):
                     patch.object(native_ocr, 'find_spec', return_value=None):
                 found = native_ocr._find_onnxruntime_library(frameworks, platform='darwin')
                 candidates = list(native_ocr._extension_candidates(macos_dir))
-            self.assertEqual(found, capi / 'libonnxruntime.1.31.1.dylib')
-            self.assertIn(frameworks / '_planet_ocr.so', candidates)
+            self.assertEqual(found.resolve(), (capi / 'libonnxruntime.1.31.1.dylib').resolve())
+            self.assertIn((frameworks / '_planet_ocr.so').resolve(), [p.resolve() for p in candidates])
 
     def test_find_onnxruntime_library_selects_linux_so(self):
         with tempfile.TemporaryDirectory() as tmp:
