@@ -10,8 +10,12 @@ import tracker
 MEMO_FILE = 'memos.json'
 # Character names typed by the user. They override OCR without touching the record files.
 CHARACTER_FILE = 'character-names.json'
+# Blocked records the user reviewed and wants counted anyway: {session_id: true}.
+BLOCKED_ACK_FILE = 'blocked-ack.json'
+JUMP_REASON = '캐릭터 전환 의심 · 레벨 점프 초과'
+INHERIT_TOLERANCE = .05   # EXP continuity window (share of the level's requirement)
 CACHE_FILE = '.summary-cache.json'
-CACHE_VERSION = 4
+CACHE_VERSION = 5
 _cache_lock = threading.Lock()
 _memory_cache = {}
 
@@ -66,6 +70,35 @@ def load_character_names(base=None):
 def save_character_names(entries, base=None):
     """An empty name removes the override, so the detected name (if any) shows again."""
     return _save_entries(character_path(base), entries, 24)
+
+
+def blocked_ack_path(base=None):
+    return Path(base or tracker.BASE)/'records'/BLOCKED_ACK_FILE
+
+
+def load_blocked_ack(base=None):
+    try:
+        data = json.loads(blocked_ack_path(base).read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return {}
+    return {str(k): True for k, v in data.items() if v} if isinstance(data, dict) else {}
+
+
+def save_blocked_ack(entries, base=None):
+    """entries: {session_id: bool}; False removes the acknowledgement."""
+    import records_backup
+    with records_backup.SHARED_JSON_LOCK:
+        data = load_blocked_ack(base)
+        for session_id, value in entries.items():
+            if value: data[str(session_id)] = True
+            else: data.pop(str(session_id), None)
+        records_backup.atomic_write_json(blocked_ack_path(base), data)
+    return data
+
+
+def is_small_decrease_conflict(row):
+    """Stopped by a tiny EXP dip: the measured part is still usable, just less certain."""
+    return bool(not row.get('suspect_jump') and '작은 감소 충돌' in (row.get('stop_reason') or ''))
 
 
 def load_session_meso(session_id, base=None):
@@ -183,6 +216,14 @@ def summarize(csv_path):
     if gained <= 0 and not session.blocked:
         return None
     rate = session.rate_estimate(0.0)
+    # A level-up bigger than one game step usually means another character's EXP was read.
+    suspect_jump = any((new - old) > (3 if old < tracker.BURNING_MAX_LEVEL else 2)
+                       for old, new, _ in session.level_ups)
+    blocked, stop_reason = session.blocked, session.stop_reason
+    if suspect_jump:
+        blocked = True
+        stop_reason = stop_reason or JUMP_REASON
+    end_level = level if level is not None else session.level
     try:
         started = datetime.strptime(csv_path.stem[:15], '%Y%m%d-%H%M%S')
     except ValueError:
@@ -196,7 +237,11 @@ def summarize(csv_path):
                 potions=session.potions.as_dict(),
                 gained=gained, per_minute=rate['cumulative'], rate_gain=rate['rate_gain'],
                 rate_seconds=rate['duration'], gap=session.gap_seconds(0.0), gap_gain=session.gap_gain,
-                blocked=session.blocked, stop_reason=session.stop_reason,
+                blocked=blocked, stop_reason=stop_reason, suspect_jump=suspect_jump,
+                start_level=session.level_ups[0][0] if session.level_ups else end_level, end_level=end_level,
+                start_exp_raw=(session.first[0] + sum(shift for _, _, shift in session.level_ups)
+                               if session.first is not None else None),
+                end_exp_raw=session.last[0] if session.last is not None else None,
                 changes=segments.find_changes(session.minute_snapshots))
 
 
@@ -308,14 +353,62 @@ def collect(base=None):
     import jev_assist
     tags = segments.load_tags(base)
     stalls = jev_assist.load_stalls(base)
+    acks = load_blocked_ack(base)
     for row in rows:
         row['stalls'] = stalls.get(row['session_id'], {})
         row['memo'] = memos.get(row['session_id'], '')
         row['detected_character'] = row['character_name']
+        row['blocked_ack'] = bool(acks.get(row['session_id']))
+        row.setdefault('suspect_jump', False)
+        for key in ('start_level', 'end_level', 'start_exp_raw', 'end_exp_raw'):
+            row.setdefault(key, None)
         if row['session_id'] in names:
             row['character_name'] = names[row['session_id']]
         for change in row['changes']:
             change['tag'] = tags.get(row['session_id'], {}).get(str(change['minute']), '')
+    inherit_characters(rows)
+    return rows
+
+
+def _continues(prev, start_level, start_exp):
+    """True when this record starts where `prev` ended (same level, or right after its level-up)."""
+    end_exp, end_level = prev.get('end_exp_raw'), prev.get('end_level')
+    if end_exp is None or end_level is None:
+        return False
+    if end_level == start_level:
+        return 0 <= start_exp - end_exp <= tracker.EXP_TABLE[start_level] * INHERIT_TOLERANCE
+    if end_level == start_level - 1 and end_level in tracker.EXP_TABLE:
+        need = tracker.EXP_TABLE[end_level]
+        return 0 <= need - end_exp + start_exp <= need * INHERIT_TOLERANCE
+    return False
+
+
+def inherit_characters(rows):
+    """Name unnamed records whose EXP continues an earlier named record of the same character."""
+    for row in rows:
+        row['character_inferred'] = False
+    order = sorted(rows, key=lambda row: (row['started'] or datetime.min, row['session_id']))
+    last_by_level = {}   # end level -> latest record that ended there
+    for row in order:
+        if row.get('suspect_jump'):
+            # Its EXP belongs to an unknown character: never chain across it.
+            for level in (row.get('start_level'), row.get('end_level')):
+                last_by_level.pop(level, None)
+            continue
+        if row['character_name'] is None:
+            start_level, start_exp = row.get('start_level'), row.get('start_exp_raw')
+            if start_level in tracker.EXP_TABLE and start_exp is not None:
+                for prev in (last_by_level.get(start_level), last_by_level.get(start_level - 1)):
+                    if prev is not None and _continues(prev, start_level, start_exp):
+                        row['character_name'] = prev['character_name']
+                        row['character_inferred'] = True
+                        break
+        # Any record of another character on this level breaks the chain for later rows.
+        if row.get('end_level') is not None:
+            if row['character_name'] is not None:
+                last_by_level[row['end_level']] = row
+            else:
+                last_by_level.pop(row['end_level'], None)
     return rows
 
 
@@ -420,7 +513,10 @@ def known_characters(base=None):
 
 def period_summary(rows, since):
     """Totals for records that started at or after `since` (a datetime)."""
-    chosen = [row for row in rows if row['started'] and row['started'] >= since]
+    # Unacknowledged level-jump records carry another character's EXP, so they stay out of every total.
+    chosen = [row for row in rows
+              if row['started'] and row['started'] >= since
+              and not (row.get('suspect_jump') and not row.get('blocked_ack'))]
     rated = [row for row in comparable(chosen)]
     active = sum(row['active'] for row in chosen)
     rate_gain = sum(row['rate_gain'] for row in rated)
@@ -490,7 +586,8 @@ def by_level(rows):
 
 
 def comparable(rows):
-    return (row for row in rows if row['per_minute'] is not None and not row['blocked'])
+    return (row for row in rows if row['per_minute'] is not None
+            and (not row['blocked'] or row.get('blocked_ack') or is_small_decrease_conflict(row)))
 
 
 def build_chart(rows, mode='exp'):
@@ -876,9 +973,14 @@ def row_details(row, buff_times):
         observed = row['active']+row['idle']
         lines.append(f"관측률 {observed/(observed+row['gap'])*100:.0f}% · 공백 사이 증가분 {row['gap_gain']:,.0f} EXP"
                      ' (총 획득에 포함, 효율에서 제외)')
-    if rate is not None and not row['blocked']:
+    included = not row['blocked'] or row.get('blocked_ack') or is_small_decrease_conflict(row)
+    if rate is not None and included:
         lines.append(f'시간당 {short_exp(rate*60)}')
-    if row['blocked']:
+    if row['blocked'] and row.get('blocked_ack'):
+        lines.append(f"확인됨 · 통계에 포함 · {row['stop_reason']}")
+    elif row['blocked'] and is_small_decrease_conflict(row):
+        lines.append(f"작은 감소 충돌 · 멈추기 전 구간은 통계에 포함 (±) · {row['stop_reason']}")
+    elif row['blocked']:
         lines.append(f"확인 필요 · {row['stop_reason']}")
     else:
         lines.append(f"효율 변화 {change_text(row['changes'])}")
@@ -1171,7 +1273,8 @@ def build_dialog(controller):
     spot_bar.addWidget(spot_exp_btn); spot_bar.addWidget(spot_meso_btn); spot_bar.addStretch()
     spot_layout.addLayout(spot_bar)
     spot_layout.addWidget(spot_table, 1)
-    spot_hint = QLabel('띄어쓰기만 다른 사냥터 이름은 하나로 묶어요. 사냥터 메모를 적은 기록만 나와요.')
+    spot_hint = QLabel('띄어쓰기만 다른 사냥터 이름은 하나로 묶어요. 사냥터 메모를 적은 기록만 나와요. '
+                       '오타로 갈라진 사냥터는 여러 줄을 고른 뒤 오른쪽 클릭해 합칠 수 있어요.')
     spot_hint.setObjectName('hint'); spot_layout.addWidget(spot_hint)
     tabs.addTab(spot_page, '사냥터별')
     level_table = ranking_table('레벨'); level_table.setColumnHidden(0, True)
@@ -1246,6 +1349,47 @@ def build_dialog(controller):
             table.item(index, memo_column).setText(row['memo'])
         table.blockSignals(False)
         refresh_spots(); refresh_summary()
+
+    def merge_spots(spot_names, target):
+        """Give every record of the chosen spots (spacing-insensitive) the one target name."""
+        target = ' '.join(str(target or '').split())
+        keys = {spot_key(name) for name in spot_names if name}
+        session_ids = {row['session_id'] for row in all_rows if row['memo'] and spot_key(row['memo']) in keys}
+        if not target or not session_ids:
+            return set()
+        rename_spots(session_ids, target)
+        return session_ids
+
+    def selected_spots():
+        """(name, count) of the selected spot rows, most-hunted first."""
+        picked = []
+        for index in sorted({index.row() for index in spot_table.selectionModel().selectedRows()}):
+            name_item, count_item = spot_table.item(index, 1), spot_table.item(index, 5)
+            if name_item is not None and name_item.text():
+                count = int(count_item.text()) if count_item is not None and count_item.text().isdigit() else 0
+                picked.append((name_item.text(), count))
+        return sorted(picked, key=lambda item: -item[1])
+
+    def spot_context_menu(position):
+        clicked = spot_table.indexAt(position)
+        if clicked.isValid() and not spot_table.selectionModel().isRowSelected(clicked.row(), clicked.parent()):
+            spot_table.selectRow(clicked.row())
+        picked = selected_spots()
+        if not picked:
+            return
+        menu = QMenu(spot_table)
+        merge_action = menu.addAction('선택한 사냥터 하나로 합치기…')
+        if menu.exec(spot_table.viewport().mapToGlobal(position)) is not merge_action:
+            return
+        names = [name for name, _ in picked]
+        target = ask_name('사냥터 합치기', f'{len(names)}개 사냥터를 이 이름으로 합쳐요', names, names[0])
+        if target is not None:
+            merge_spots(names, target)
+
+    spot_table.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
+    spot_table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+    spot_table.customContextMenuRequested.connect(spot_context_menu)
+    dialog.merge_spots = merge_spots   # used by tests and scripted cleanups
 
     def edited(item):
         session_id = item.data(Qt.ItemDataRole.UserRole)
@@ -1324,9 +1468,22 @@ def build_dialog(controller):
         character_action = menu.addAction(f'캐릭터 이름 바꾸기 ({count}개 기록)…')
         spot_action = menu.addAction(f'사냥터 메모 바꾸기 ({count}개 기록)…')
         reset_action = None
-        if any(row['character_name'] != row['detected_character'] for row in chosen):
+        if any(row['character_name'] != row['detected_character'] and not row.get('character_inferred')
+               for row in chosen):
             reset_action = menu.addAction('캐릭터 이름을 자동 인식 값으로 되돌리기')
+        ack_action = ack_value = None
+        reviewable = [row for row in chosen if row['blocked'] and not is_small_decrease_conflict(row)]
+        if reviewable:
+            ack_value = any(not row.get('blocked_ack') for row in reviewable)
+            ack_action = menu.addAction('확인함 · 통계에 포함' if ack_value else '통계 제외로 되돌리기')
         action = menu.exec(table.viewport().mapToGlobal(position))
+        if ack_action is not None and action is ack_action:
+            try:
+                save_blocked_ack({row['session_id']: ack_value for row in reviewable})
+            except OSError as exc:
+                tracker.log_error('확인 필요 기록 저장', exc); return
+            reload_all_rows()
+            return
         if detail_action is not None and action is detail_action:
             open_detail(chosen[0])
         elif classify_action is not None and action is classify_action:
@@ -1371,7 +1528,17 @@ def build_dialog(controller):
         best = max((row['per_minute'] for row in comparable(rows)), default=None)
         for index, row in enumerate(rows):
             rate = row['per_minute']
-            warning = '확인 필요' if row['blocked'] else '관측 부족' if rate is None else ''
+            open_block = row['blocked'] and not row.get('blocked_ack')
+            rate_color = None
+            if open_block and is_small_decrease_conflict(row) and rate is not None:
+                warning, rate_color = f'{rate:,.0f} (±)', '#d4b87a'
+            elif open_block:
+                reason = row.get('stop_reason') or ''
+                warning = ('캐릭터 전환 의심' if row.get('suspect_jump') else
+                           '감소 확인 필요' if '유효한 감소' in reason else '확인 필요')
+                rate_color = '#e7b86e'
+            else:
+                warning = '관측 부족' if rate is None else ''
             _, buff_times = buff_cell(row['exp_buff_intervals'])
             details = row_details(row, buff_times)
             cells = [row['started'].strftime('%m/%d %H:%M') if row['started'] else row['session_id'],
@@ -1388,7 +1555,10 @@ def build_dialog(controller):
                     item.setData(Qt.ItemDataRole.UserRole, row['session_id'])
                 if column == character_column:
                     detected = row['detected_character']
-                    if row['character_name'] != detected:
+                    if row.get('character_inferred') and row['character_name']:
+                        item.setToolTip('이전 기록 EXP 연속으로 자동 추정 · 두 번 눌러 수정')
+                        item.setForeground(QColor('#94a3b8'))
+                    elif row['character_name'] != detected:
                         item.setToolTip(f"직접 고친 이름 · 자동 인식: {detected or '없음'}")
                     else:
                         item.setToolTip('두 번 눌러 고치기' if detected else '캐릭터 미확인 · 두 번 눌러 이름 적기')
@@ -1397,8 +1567,8 @@ def build_dialog(controller):
                     item.setToolTip('두 번 눌러 사냥터 적기' if not row['memo'] else details)
                 if column == ratio_column and ratio(row) < 50:
                     item.setForeground(QColor('#e7b86e'))
-                if column == rate_column and row['blocked']:
-                    item.setForeground(QColor('#e7b86e'))
+                if column == rate_column and rate_color:
+                    item.setForeground(QColor(rate_color))
                 if column == rate_column and not warning and rate == best:
                     item.setForeground(QColor('#8fe0a8'))
                 table.setItem(index, column, item)

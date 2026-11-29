@@ -182,10 +182,45 @@ def resolve(raw, base=None):
     if not key:
         return raw
     # Names the user confirmed win over spellings that only came from OCR.
-    for name in known_names(base):
+    confirmed = known_names(base)
+    for name in confirmed:
         if spot_key(name) == key:
             return name
-    return spot_spellings(load_memos(base).values()).get(key, raw)
+    spellings = spot_spellings(load_memos(base).values())
+    if key in spellings:
+        return spellings[key]
+    return _fuzzy_match(raw, confirmed, spellings.values()) or raw
+
+
+FUZZY_MIN = .85
+
+
+def _digits(text):
+    return tuple(re.findall(r'\d+', str(text)))
+
+
+def _fuzzy_key(text):
+    """spot_key with only the obvious floor-suffix OCR confusions fixed (3~4총 -> 3~4층)."""
+    from record_history import spot_key
+    return re.sub(r'(\d)[총홈종졸](?=$|[^가-힣0-9])', r'\1층', spot_key(text))
+
+
+def _fuzzy_match(raw, confirmed, spellings):
+    """Closest known spelling with the very same digits; numbers are never merged (1~2층 != 3~4층)."""
+    import difflib
+    f_raw = _fuzzy_key(raw)
+    if len(f_raw) < 4:
+        return None
+    digits = _digits(raw)
+    best, best_ratio = None, FUZZY_MIN
+    for candidates in (confirmed, spellings):   # confirmed names win ties
+        for name in candidates:
+            if not name or _digits(name) != digits:
+                continue
+            score = difflib.SequenceMatcher(None, f_raw, _fuzzy_key(name)).ratio()
+            if score > best_ratio or (best is None and score >= best_ratio):
+                best, best_ratio = name, score
+    return best
 
 
 def learn_alias(raw, name, base=None):

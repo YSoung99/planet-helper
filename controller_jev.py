@@ -414,10 +414,9 @@ class JevMixin:
                 f"{direction} {pending['minute']}분째부터 분당 {short_exp(pending['before'])} → {short_exp(pending['after'])}"
                 ' · 뭐가 달라졌나요? (눌러서 태그)')
             self.change_prompt.setText(self.change_prompt_text)
-            if self.change_prompt.isHidden():
-                self.change_prompt.setVisible(True)
-                from display_panel import resize
-                resize(self)
+            # The live banner stays hidden: showing it mid-hunt resized the window and moved buttons.
+            # Changes are still tagged from the records dialog.
+            self.change_prompt.setVisible(False)
 
     def answer_change_prompt(self):
         change = getattr(self, 'pending_change', None)

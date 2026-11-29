@@ -229,7 +229,7 @@ class Arbiter:
         with self.lock:
             return self._eligible_locked(key, self.clock(), full_screen, priority)
 
-    def submit(self, key, question, *, full_screen=False, label='', priority=0):
+    def submit(self, key, question, *, full_screen=False, label='', priority=0, on_done=None):
         with self.lock:
             if not self._eligible_locked(key, self.clock(), full_screen, priority):
                 return False
@@ -261,6 +261,11 @@ class Arbiter:
                 self.last_done = done_at
                 self.last_wait = wait
                 self.next_at = done_at + wait
+            if on_done is not None:
+                try:
+                    on_done(value)
+                except Exception as exc:
+                    tracker.log_error('JEV 완료 처리', exc)
 
         try:
             self.runner(work)

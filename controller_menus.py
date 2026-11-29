@@ -113,7 +113,8 @@ class MenuAndSettingsMixin:
         if not path:
             return
         try:
-            added, skipped, names = records_backup.import_zip(path)
+            added, skipped, names = records_backup.import_zip(
+                path, exclude_sessions=self._active_session_exclusions)
         except (OSError, ValueError, zipfile.BadZipFile) as exc:
             tracker.log_error('기록 가져오기', exc)
             QMessageBox.warning(self.window, '사냥 기록 가져오기', f'가져오지 못했어요.\n{exc}')
@@ -484,6 +485,15 @@ class MenuAndSettingsMixin:
             self.status.set(f'포션 슬롯 {len(self.potion_slots)}개 저장됨' if self.potion_slots else '포션 슬롯 모두 삭제됨')
 
     def show_history(self):
+        existing = getattr(self, 'history_dialog', None)
+        if existing is not None:
+            try:
+                if existing.isVisible():
+                    existing.raise_()
+                    existing.activateWindow()
+                    return
+            except RuntimeError:
+                pass
         from record_history import build_dialog
         self.history_dialog = build_dialog(self)
         self.history_dialog.show()

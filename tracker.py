@@ -26,7 +26,7 @@ RESOURCES = Path(getattr(sys, '_MEIPASS', Path(__file__).resolve().parent))
 BASE = Path(os.environ.get('PLANET_EXP_DATA_DIR') or (
     Path.home()/'Library'/'Application Support'/'Maple Planet Helper Auto Trial'
     if sys.platform == 'darwin' else Path(__file__).resolve().parent))
-APP_VERSION = '1.4.46'
+APP_VERSION = '1.4.47'
 MAX_BOUNDARY_GAP = 10.0
 BURNING_MAX_LEVEL = 120  # Planet Up & Up grants one bonus level, capped at 120.
 REST_AFTER = 180.0  # EXP unchanged this long: rest counted from the last gain
@@ -523,17 +523,27 @@ class LineReader:
         if not force and allow_fast and key == self.key and self.result is not None and observed_at-self.cached_at < 5:
             self.last_readings = list(self.cached_readings)
             return (*self.result, True)
-        if self.native is not None and allow_fast:
-            value, score, raw, self.last_readings = self.native(image.convert('RGB'), EXP_TABLE.get(level))
-            result = (value, score, raw)
-            if value is None:
-                result = self.judged(image, key, [(parse(text, EXP_TABLE.get(level)), score, text)
-                                                  for text in self.last_readings]) or result
-                value = result[0]
-            if value is not None:
-                self.key,self.result,self.cached_at = key,result,observed_at
-                self.cached_readings = list(self.last_readings)
-            return (*result, False)
+        if self.native is not None:
+            native_unsupported = False
+            try:
+                value, score, raw, self.last_readings = self.native(
+                    image.convert('RGB'), EXP_TABLE.get(level), allow_fast=allow_fast)
+            except TypeError:
+                if allow_fast:
+                    value, score, raw, self.last_readings = self.native(
+                        image.convert('RGB'), EXP_TABLE.get(level))
+                else:
+                    native_unsupported = True
+            if not native_unsupported:
+                result = (value, score, raw)
+                if value is None:
+                    result = self.judged(image, key, [(parse(text, EXP_TABLE.get(level)), score, text)
+                                                      for text in self.last_readings]) or result
+                    value = result[0]
+                if value is not None:
+                    self.key, self.result, self.cached_at = key, result, observed_at
+                    self.cached_readings = list(self.last_readings)
+                return (*result, False)
         total = EXP_TABLE.get(level)
         # Neutral RGB keeps white glyphs while suppressing the original green bar.
         # The EXP-labelled HUD has green brackets: grayscale preserves those.
@@ -889,6 +899,9 @@ class Session:
         """
         old = self.level
         if self.first is None or self.blocked or old is None or new_level is None or new_level <= old:
+            return False
+        max_jump = 3 if (burning and old < BURNING_MAX_LEVEL) else (2 if old < 100 else 1)
+        if new_level - old > max_jump:
             return False
         steps = list(range(old, new_level))
         if burning and old < BURNING_MAX_LEVEL:
@@ -1334,8 +1347,10 @@ class MeasurementCore:
                                 variants=[]
                             else:
                                 level = image.info.get('detected_level', self.session.level)
-                                allow_fast = recent or (self.session.decrease_count == 0
+                                allow_fast = recent or (self.session.first is not None
+                                                        and self.session.decrease_count == 0
                                                         and self.session.small_decrease_count == 0)
+                                decrease_rechecked = False
                                 if allow_fast:
                                     value,score,raw,reused=reader.read(image,observed,force=force,level=level)
                                 else:
@@ -1354,6 +1369,7 @@ class MeasurementCore:
                                     try:
                                         value,score,raw,reused=reader.read(image,observed,force=True,level=level,
                                                                            allow_fast=False)
+                                        decrease_rechecked = True
                                     except TypeError:
                                         pass
                                 variants=list(reader.last_readings)
@@ -1364,6 +1380,7 @@ class MeasurementCore:
                                         capture_context=capture_context,
                                         rejection_reason='blank' if blank else 'covered' if orange>.02 else None,
                                         observed_at=observed,covered=bool(orange>.02),variants=variants,
+                                        medium_checked=(not allow_fast) or decrease_rechecked,
                                         capture_started=capture_started,capture_finished=capture_finished,
                                         capture_wall=capture_wall)
                         force = not recent and (self.session.first is None or self.session.pending_jump is not None
@@ -1382,39 +1399,62 @@ class MeasurementCore:
                             lambda: generation != self.generation or recent == self.running or self.stop.is_set()
                             or (recent and not collect_recent()), wait_for_confirmation,
                             level=observed_level)
-                        # If fast-tier mobile OCR dropped the cycle as inconsistent/insufficient (e.g. a
-                        # bar-edge '8'->'3' or '-' glitch on one of the 3 already-captured frames), re-read
-                        # those exact captured frames with full PP-OCRv6_rec_medium before rejecting.
-                        if (not recent and selected is None
-                                and evidence['reason'] in ('inconsistent', 'insufficient')
-                                and frames and (getattr(reader, 'native', None) is not None
-                                                or getattr(reader, 'fast', None) is not None)
-                                and any(f.get('rejection_reason') is None and 'image' in f for f in frames)):
+                        has_fast_tier = (getattr(reader, 'native', None) is not None
+                                         or getattr(reader, 'fast', None) is not None)
+
+                        def _recheck_with_medium(src_frames, prechecked=None):
                             from temporal_ocr import decide, pixel_hash
+                            pre = prechecked or {}
                             re_frames = []
-                            for f in frames:
-                                if f.get('rejection_reason') is None and 'image' in f:
+                            for f in src_frames:
+                                if id(f) in pre:
+                                    mv, ms, mr, mvar = pre[id(f)]
+                                    re_frames.append(dict(f, value=mv, score=ms, raw=mr,
+                                                          medium_checked=True, variants=mvar))
+                                elif f.get('rejection_reason') is None and 'image' in f and not f.get('medium_checked'):
                                     lvl = f['image'].info.get('detected_level', self.session.level)
                                     try:
-                                        mv, ms, mr, _ = reader.read(f['image'], f['observed_at'], force=True,
+                                        fv, fs, fr, _ = reader.read(f['image'], f['observed_at'], force=True,
                                                                     level=lvl, allow_fast=False)
                                     except TypeError:
-                                        mv, ms, mr = f['value'], f['score'], f['raw']
-                                    re_frames.append(dict(f, value=mv, score=ms, raw=mr,
-                                                          variants=list(reader.last_readings)))
+                                        fv, fs, fr = f['value'], f['score'], f['raw']
+                                    re_frames.append(dict(f, value=fv, score=fs, raw=fr,
+                                                          medium_checked=True, variants=list(reader.last_readings)))
                                 else:
                                     re_frames.append(f)
                             idx, new_reason = decide(re_frames, observed_total, observed_level)
-                            if idx is not None:
-                                frames = re_frames
-                                selected = frames[idx]
-                                evidence = {
-                                    'checked': True, 'reason': new_reason, 'selected': idx,
-                                    'frames': [{'capture_time': f['observed_at'], 'value': f['value'],
-                                                'score': float(f['score']), 'raw': f['raw'][:180],
-                                                'pixel_hash': pixel_hash(f['image']) if 'image' in f else None,
-                                                'rejection_reason': f.get('rejection_reason')} for f in frames],
-                                }
+                            new_evidence = {
+                                'checked': True, 'reason': new_reason, 'selected': idx,
+                                'frames': [{'capture_time': f['observed_at'], 'value': f['value'],
+                                            'score': float(f['score']), 'raw': f['raw'][:180],
+                                            'pixel_hash': pixel_hash(f['image']) if 'image' in f else None,
+                                            'rejection_reason': f.get('rejection_reason')} for f in re_frames],
+                            }
+                            return re_frames, (re_frames[idx] if idx is not None else None), new_evidence
+
+                        if (not recent and selected is None
+                                and evidence['reason'] in ('inconsistent', 'insufficient')
+                                and frames and has_fast_tier
+                                and any(f.get('rejection_reason') is None and 'image' in f for f in frames)):
+                            re_frames, re_selected, re_evidence = _recheck_with_medium(frames)
+                            if re_selected is not None:
+                                frames, selected, evidence = re_frames, re_selected, re_evidence
+                        elif (not recent and selected is not None and has_fast_tier
+                              and not selected.get('medium_checked')
+                              and selected.get('rejection_reason') is None and 'image' in selected
+                              and (previous is None or selected['value'][0] != previous[0])):
+                            # Even a stable fast-tier increase can misread an edge digit (e.g. 8->3);
+                            # confirm new EXP totals once with medium-tier before committing to the ledger.
+                            sel_lvl = selected['image'].info.get('detected_level', self.session.level)
+                            try:
+                                mv, ms, mr, _ = reader.read(
+                                    selected['image'], selected['observed_at'], force=True,
+                                    level=sel_lvl, allow_fast=False)
+                            except TypeError:
+                                mv = selected['value']
+                            if mv is None or mv != selected['value']:
+                                pre = {id(selected): (mv, ms, mr, list(reader.last_readings))}
+                                frames, selected, evidence = _recheck_with_medium(frames, pre)
                         if evidence['reason']=='cancelled':continue
                         if recent:
                             frame = selected or frames[-1]

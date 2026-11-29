@@ -17,10 +17,30 @@ from pathlib import Path
 import tracker
 
 RECORD = re.compile(r'\d{8}-\d{6}-\d+\.(csv|json)\Z')
-SHARED = ('memos.json', 'character-names.json', 'segment-tags.json', 'map-names.json', 'stall-reasons.json')
+SHARED = ('memos.json', 'character-names.json', 'segment-tags.json', 'map-names.json', 'stall-reasons.json', 'blocked-ack.json')
 SHARED_JSON_LOCK = threading.RLock()
+RECORDS_IO_LOCK = threading.RLock()
 BACKUP_FOLDER = 'records-backups'
 MAX_ENTRY = 64*1024*1024
+
+
+def _resolve_exclusions(exclude_sessions):
+    if callable(exclude_sessions):
+        exclude_sessions = exclude_sessions()
+    return set(exclude_sessions or ())
+
+
+def _atomic_write_bytes(path, data):
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    handle, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=f'.import-{path.stem}-', suffix=path.suffix)
+    temporary = Path(tmp_name)
+    try:
+        with os.fdopen(handle, 'wb') as stream:
+            stream.write(data)
+        temporary.replace(path)
+    finally:
+        temporary.unlink(missing_ok=True)
 
 
 def atomic_write_json(path, data, *, indent=2):
@@ -45,9 +65,7 @@ def backup_names(folder, *, exclude_sessions=None):
     folder = Path(folder)
     if not folder.is_dir():
         return []
-    if callable(exclude_sessions):
-        exclude_sessions = exclude_sessions()
-    excluded = set(exclude_sessions or ())
+    excluded = _resolve_exclusions(exclude_sessions)
     names = []
     for path in folder.iterdir():
         if not path.is_file():
@@ -127,7 +145,65 @@ def _merge_existing_meso_marks(local_json_path, incoming_json_bytes):
     return False
 
 
-def import_zip(source, base=None):
+def _is_complete_ended_local(local_json_path, local_csv):
+    """Return True when local JSON is ended and the CSV file is untruncated."""
+    if not local_json_path.is_file():
+        return False
+    try:
+        local = json.loads(local_json_path.read_text(encoding='utf-8'))
+    except (OSError, ValueError, UnicodeError):
+        return False
+    if not isinstance(local, dict) or local.get('ended') is not True:
+        return False
+    if local_csv and not local_csv.endswith((b'\n', b'\r')):
+        return False
+    expected_samples = local.get('samples')
+    if isinstance(expected_samples, int):
+        data_rows = max(0, len(local_csv.splitlines()) - 1)
+        if data_rows < expected_samples:
+            return False
+    return True
+
+
+def _merge_local_session_metadata(local_json_path, incoming_json_bytes):
+    """Preserve user-assigned names and meso marks when upgrading a partial session JSON."""
+    if not local_json_path.is_file():
+        return incoming_json_bytes
+    try:
+        local = json.loads(local_json_path.read_text(encoding='utf-8'))
+        incoming = json.loads(incoming_json_bytes.decode('utf-8'))
+    except (OSError, ValueError, UnicodeError):
+        return incoming_json_bytes
+    if not (isinstance(local, dict) and isinstance(incoming, dict)):
+        return incoming_json_bytes
+    changed = False
+    for key in ('character_name', 'character_assigned'):
+        val = local.get(key)
+        if isinstance(val, str) and val.strip() and incoming.get(key) != val:
+            incoming[key] = val
+            changed = True
+    l_meso, i_meso = local.get('meso'), incoming.get('meso')
+    if isinstance(l_meso, dict) and isinstance(i_meso, dict):
+        l_changes = l_meso.get('large_changes')
+        i_changes = i_meso.get('large_changes')
+        l_marked = l_meso.get('marked')
+        if isinstance(l_changes, list) and isinstance(i_changes, list) and isinstance(l_marked, list):
+            i_marked = [i for i in (i_meso.get('marked') or ()) if isinstance(i, int) and 0 <= i < len(i_changes)]
+            merged_marks = set(i_marked)
+            for idx in l_marked:
+                if isinstance(idx, int) and 0 <= idx < len(l_changes) and idx < len(i_changes) and i_changes[idx] == l_changes[idx]:
+                    merged_marks.add(idx)
+            if merged_marks and sorted(merged_marks) != i_marked:
+                updated = dict(i_meso)
+                updated['marked'] = sorted(merged_marks)
+                incoming['meso'] = updated
+                changed = True
+    if not changed:
+        return incoming_json_bytes
+    return json.dumps(incoming, ensure_ascii=False, indent=2).encode('utf-8')
+
+
+def import_zip(source, base=None, *, exclude_sessions=None):
     """Merge a backup into this computer. Returns (records added, records skipped, names added)."""
     folder = records_folder(base)
     folder.mkdir(parents=True, exist_ok=True)
@@ -146,34 +222,40 @@ def import_zip(source, base=None):
             entries[name] = info
         sessions = {name.rsplit('.', 1)[0] for name in entries if RECORD.fullmatch(name)}
         for session in sorted(sessions):
-            csv_path = folder/f'{session}.csv'
             if f'{session}.csv' not in entries:
                 skipped += 1; continue
-            if csv_path.exists():
-                incoming_csv = archive.read(entries[f'{session}.csv'])
-                local_csv = csv_path.read_bytes()
-                # Upgrade only when the incoming CSV is a strict continuation of a partial local record.
-                if len(incoming_csv) > len(local_csv) and incoming_csv.startswith(local_csv):
-                    for suffix in ('.json', '.csv'):
-                        info = entries.get(session+suffix)
-                        if info is None: continue
-                        data = incoming_csv if suffix == '.csv' else archive.read(info)
-                        temporary = folder/f'.import-{session}{suffix}'
-                        temporary.write_bytes(data)
-                        temporary.replace(folder/(session+suffix))
-                    added += 1
-                    continue
-                if f'{session}.json' in entries:
-                    with SHARED_JSON_LOCK:
-                        _merge_existing_meso_marks(folder/f'{session}.json', archive.read(entries[f'{session}.json']))
-                skipped += 1; continue
-            for suffix in ('.json', '.csv'):  # CSV last: a record counts once its CSV exists
-                info = entries.get(session+suffix)
-                if info is None: continue
-                temporary = folder/f'.import-{session}{suffix}'
-                temporary.write_bytes(archive.read(info))
-                temporary.replace(folder/(session+suffix))
-            added += 1
+            with RECORDS_IO_LOCK:
+                if session in _resolve_exclusions(exclude_sessions):
+                    skipped += 1; continue
+                csv_path = folder/f'{session}.csv'
+                json_path = folder/f'{session}.json'
+                if csv_path.exists():
+                    incoming_csv = archive.read(entries[f'{session}.csv'])
+                    local_csv = csv_path.read_bytes()
+                    # Upgrade only when the incoming CSV is a strict continuation of an incomplete local record.
+                    if (len(incoming_csv) > len(local_csv) and incoming_csv.startswith(local_csv)
+                            and not _is_complete_ended_local(json_path, local_csv)):
+                        json_info = entries.get(session+'.json')
+                        if json_info is not None:
+                            with SHARED_JSON_LOCK:
+                                merged_json = _merge_local_session_metadata(json_path, archive.read(json_info))
+                                _atomic_write_bytes(json_path, merged_json)
+                        _atomic_write_bytes(csv_path, incoming_csv)
+                        added += 1
+                        continue
+                    if f'{session}.json' in entries:
+                        with SHARED_JSON_LOCK:
+                            _merge_existing_meso_marks(json_path, archive.read(entries[f'{session}.json']))
+                    skipped += 1; continue
+                for suffix in ('.json', '.csv'):  # CSV last: a record counts once its CSV exists
+                    info = entries.get(session+suffix)
+                    if info is None: continue
+                    if suffix == '.json':
+                        with SHARED_JSON_LOCK:
+                            _atomic_write_bytes(json_path, archive.read(info))
+                    else:
+                        _atomic_write_bytes(csv_path, archive.read(info))
+                added += 1
         for shared in SHARED:
             if shared not in entries: continue
             try:

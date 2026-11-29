@@ -1,7 +1,7 @@
-use image::{Rgb, RgbImage, imageops};
+use image::{imageops, Rgb, RgbImage};
 use ort::{
     environment::Environment,
-    session::{Session, builder::GraphOptimizationLevel},
+    session::{builder::GraphOptimizationLevel, Session},
     value::Tensor,
 };
 use pyo3::{
@@ -11,13 +11,14 @@ use pyo3::{
 use regex::Regex;
 use std::{
     path::Path,
-    sync::{LazyLock, Mutex},
+    sync::{LazyLock, Mutex, OnceLock},
 };
 
 type Failure = Box<dyn std::error::Error + Send + Sync>;
 type Value = (u64, u16);
 type LineResult = (Option<(u64, f64)>, f64, String, Vec<String>);
 const MODEL_HEIGHT: usize = 48;
+static ENVIRONMENT: OnceLock<Result<Environment, String>> = OnceLock::new();
 
 struct Model {
     session: Session,
@@ -57,18 +58,17 @@ impl Model {
         if width > 8192 {
             return Err("OCR input is too wide".into());
         }
-        let resized = imageops::resize(
-            image,
-            resized_width as u32,
-            MODEL_HEIGHT as u32,
-            imageops::FilterType::Triangle,
-        );
+        // RapidOCR uses cv2.INTER_LINEAR, which samples four neighbors even
+        // when shrinking. imageops::Triangle antialiases over a larger area
+        // and erases the thin classic HUD strokes before inference.
+        let resized = resize_linear(image, resized_width as u32, MODEL_HEIGHT as u32);
         let plane = MODEL_HEIGHT * width;
         let mut input = vec![0.0_f32; 3 * plane];
         for (x, y, rgb) in resized.enumerate_pixels() {
             let offset = y as usize * width + x as usize;
             for channel in 0..3 {
-                input[channel * plane + offset] = f32::from(rgb[2 - channel]) / 127.5 - 1.0;
+                // Callers pass RGB arrays to both NativeOcr and RapidOCR.
+                input[channel * plane + offset] = (f32::from(rgb[channel]) / 255.0 - 0.5) / 0.5;
             }
         }
         let tensor = Tensor::from_array(([1, 3, MODEL_HEIGHT, width], input.into_boxed_slice()))?;
@@ -79,6 +79,30 @@ impl Model {
         }
         Ok(decode(probabilities, &self.alphabet))
     }
+}
+
+fn resize_linear(image: &RgbImage, width: u32, height: u32) -> RgbImage {
+    fn coordinate(index: u32, source: u32, target: u32) -> (u32, u32, i64) {
+        let position = (f64::from(index) + 0.5) * f64::from(source) / f64::from(target) - 0.5;
+        let left = position.floor();
+        let fraction = ((position - left) * 2048.0).round_ties_even() as i64;
+        (
+            left.max(0.0).min(f64::from(source - 1)) as u32,
+            (left + 1.0).max(0.0).min(f64::from(source - 1)) as u32,
+            fraction,
+        )
+    }
+    RgbImage::from_fn(width, height, |x, y| {
+        let (x0, x1, fx) = coordinate(x, image.width(), width);
+        let (y0, y1, fy) = coordinate(y, image.height(), height);
+        Rgb(std::array::from_fn(|c| {
+            let top =
+                i64::from(image[(x0, y0)][c]) * (2048 - fx) + i64::from(image[(x1, y0)][c]) * fx;
+            let bottom =
+                i64::from(image[(x0, y1)][c]) * (2048 - fx) + i64::from(image[(x1, y1)][c]) * fx;
+            ((top * (2048 - fy) + bottom * fy + (1 << 21)) >> 22) as u8
+        }))
+    })
 }
 
 fn decode(probabilities: &[f32], alphabet: &[String]) -> (String, f64) {
@@ -127,6 +151,22 @@ fn parse(raw: &str) -> Option<Value> {
     let integer = fields[4].parse::<u16>().ok()?;
     let decimal = fields[5].parse::<u16>().ok()?;
     Some((exp, integer * 100 + decimal))
+}
+
+static RECOVER_EXP: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)^\s*(?:EXP[.:]?\s*)?((?:[0-9]{1,3}(?:,[0-9]{3})+)|[0-9]{1,12})\s*[\[({]{1,2}\s*([0-9]{1,2})\s*[.,]([0-9]{2})\s*[%％x×k]?\s*[\])}]{1,3}\s*$").unwrap()
+});
+
+fn parse_total(raw: &str, total: Option<u64>) -> Option<Value> {
+    parse(raw).or_else(|| {
+        let total = total?;
+        let fields = RECOVER_EXP.captures(raw)?;
+        let value = (
+            fields[1].replace(',', "").parse().ok()?,
+            fields[2].parse::<u16>().ok()? * 100 + fields[3].parse::<u16>().ok()?,
+        );
+        consistent(value, total).then_some(value)
+    })
 }
 
 #[derive(Clone, Copy)]
@@ -193,9 +233,10 @@ fn read_variant(
     filter: Filter,
     scale: u32,
     minimum_width: usize,
+    total: Option<u64>,
 ) -> Result<Reading, Failure> {
     let (raw, confidence) = model.read(&prepare(image, filter, scale), minimum_width)?;
-    let value = parse(&raw);
+    let value = parse_total(&raw, total);
     Ok(Reading {
         raw,
         confidence,
@@ -268,7 +309,7 @@ fn cross_model(medium: &Reading, fast: &[Reading], total: u64) -> Option<(Value,
 // vanish, and "[" may turn into "|" or a leading "1" ("154.47×"). Digits are
 // never added or removed, and the level total must agree with the result.
 static DIGITS: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)^\s*(?:EXP[.:]?\s*)?((?:[0-9]{1,3}(?:,[0-9]{3})+)|[0-9]{1,12})(?:\s+[\[({|]?|[\[({|])([0-9]{1,3})[.,]([0-9]{2})\s*[%％xX×]?\s*[\])}]{0,3}\s*$").unwrap()
+    Regex::new(r"(?i)^\s*(?:EXP[.:]?\s*)?((?:[0-9]{1,3}(?:,[0-9]{3})+)|[0-9]{1,12})(?:\s+[\[({|]{0,2}|[\[({|]{1,2})\s*([0-9]{1,3})\s*[.,]([0-9]{2})\s*[%％xX×kK]?\s*[\])}]{0,3}\s*$").unwrap()
 });
 
 fn digit_value(raw: &str, total: u64) -> Option<Value> {
@@ -303,7 +344,10 @@ fn digit_consensus(readings: &[Reading], total: u64) -> Option<(Value, f64, Stri
     if matching.len() < 2 {
         return None;
     }
-    let confidence = matching.iter().map(|(_, entry)| entry.confidence).fold(1.0, f64::min);
+    let confidence = matching
+        .iter()
+        .map(|(_, entry)| entry.confidence)
+        .fold(1.0, f64::min);
     Some((matching[0].0, confidence, matching[0].1.raw.clone()))
 }
 
@@ -313,17 +357,22 @@ struct Models {
 }
 
 impl Models {
-    fn read_exp(&mut self, image: &RgbImage, total: Option<u64>) -> Result<LineResult, Failure> {
+    fn read_exp(
+        &mut self,
+        image: &RgbImage,
+        total: Option<u64>,
+        allow_fast: bool,
+    ) -> Result<LineResult, Failure> {
         let mut fast_readings = Vec::new();
-        if let (Some(fast), Some(total)) = (&mut self.fast, total) {
-            let color = read_variant(fast, image, Filter::Color, 2, 0)?;
+        if let (Some(fast), Some(total)) = (self.fast.as_mut().filter(|_| allow_fast), total) {
+            let color = read_variant(fast, image, Filter::Color, 2, 0, Some(total))?;
             let (second, third) = contrast_order(&color.raw);
             fast_readings.push(color);
-            fast_readings.push(read_variant(fast, image, second, 2, 0)?);
+            fast_readings.push(read_variant(fast, image, second, 2, 0, Some(total))?);
             if let Some(accepted) = pair(&fast_readings, 0.92, Some(total)) {
                 return Ok(format_result(Some(accepted), fast_readings));
             }
-            fast_readings.push(read_variant(fast, image, third, 2, 0)?);
+            fast_readings.push(read_variant(fast, image, third, 2, 0, Some(total))?);
             if let Some(accepted) = pair(&fast_readings, 0.92, Some(total)) {
                 return Ok(format_result(Some(accepted), fast_readings));
             }
@@ -331,7 +380,14 @@ impl Models {
 
         let mut readings = Vec::new();
         let minimum_width = if fast_readings.is_empty() { 320 } else { 0 };
-        let color = read_variant(&mut self.medium, image, Filter::Color, 4, minimum_width)?;
+        let color = read_variant(
+            &mut self.medium,
+            image,
+            Filter::Color,
+            4,
+            minimum_width,
+            total,
+        )?;
         let (second, third) = contrast_order(&color.raw);
         readings.push(color);
         if !fast_readings.is_empty()
@@ -362,11 +418,12 @@ impl Models {
                     filter,
                     4,
                     minimum_width,
+                    total,
                 )?);
             }
         }
         if let Some(total) = total.filter(|_| !fast_readings.is_empty()) {
-            let extra = read_variant(&mut self.medium, image, Filter::Gray, 2, 0)?;
+            let extra = read_variant(&mut self.medium, image, Filter::Gray, 2, 0, Some(total))?;
             let accepted = cross_model(&extra, &fast_readings, total);
             readings.push(extra);
             if accepted.is_some() {
@@ -388,7 +445,14 @@ impl Models {
             if plausible && padded_width.next_multiple_of(4) < 320 {
                 let mut wide = Vec::new();
                 for filter in [Filter::Color, second, third] {
-                    wide.push(read_variant(&mut self.medium, image, filter, 4, 320)?);
+                    wide.push(read_variant(
+                        &mut self.medium,
+                        image,
+                        filter,
+                        4,
+                        320,
+                        Some(total),
+                    )?);
                     let accepted = pair(&wide, 0.85, Some(total))
                         .or_else(|| cross_model(wide.last().unwrap(), &fast_readings, total));
                     if accepted.is_some() {
@@ -445,14 +509,19 @@ struct Recognizer {
 impl Recognizer {
     #[new]
     fn new(runtime: &str, medium: &str, fast: Option<&str>) -> PyResult<Self> {
-        let environment = ort::init_from(runtime)
-            .map_err(|error| PyRuntimeError::new_err(error.to_string()))?
-            .with_telemetry(false)
-            .build()
-            .map_err(|error| runtime_error(error.into()))?;
-        let medium = Model::load(&environment, Path::new(medium)).map_err(runtime_error)?;
+        let environment = ENVIRONMENT
+            .get_or_init(|| {
+                ort::init_from(runtime)
+                    .map_err(|error| error.to_string())?
+                    .with_telemetry(false)
+                    .build()
+                    .map_err(|error| error.to_string())
+            })
+            .as_ref()
+            .map_err(|error| PyRuntimeError::new_err(error.clone()))?;
+        let medium = Model::load(environment, Path::new(medium)).map_err(runtime_error)?;
         let fast = fast
-            .map(|file| Model::load(&environment, Path::new(file)))
+            .map(|file| Model::load(environment, Path::new(file)))
             .transpose()
             .map_err(runtime_error)?;
         Ok(Self {
@@ -466,11 +535,12 @@ impl Recognizer {
             self.models
                 .lock()
                 .map_err(|_| "OCR session poisoned".into())
-                .and_then(|mut model| model.medium.read(&image, 96))
+                .and_then(|mut model| model.medium.read(&image, 320))
         })
         .map_err(runtime_error)
     }
 
+    #[pyo3(signature = (rgb, width, height, total=None, allow_fast=true))]
     fn experience(
         &self,
         py: Python<'_>,
@@ -478,13 +548,14 @@ impl Recognizer {
         width: u32,
         height: u32,
         total: Option<u64>,
+        allow_fast: bool,
     ) -> PyResult<LineResult> {
         let image = from_rgb(rgb, width, height)?;
         py.detach(|| {
             self.models
                 .lock()
                 .map_err(|_| "OCR session poisoned".into())
-                .and_then(|mut model| model.read_exp(&image, total))
+                .and_then(|mut model| model.read_exp(&image, total, allow_fast))
         })
         .map_err(runtime_error)
     }
@@ -515,6 +586,30 @@ fn _planet_ocr(module: &Bound<'_, PyModule>) -> PyResult<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn python_parser_noise_requires_a_matching_total() {
+        let cases = [
+            ("1234[(50.04%]", 2466, (1234, 5004)),
+            ("1234[41 .59%]", 2967, (1234, 4159)),
+            ("43458794[15.55k]", 279_339_693, (43_458_794, 1555)),
+            ("43458794[15.55K]", 279_339_693, (43_458_794, 1555)),
+        ];
+        for (raw, total, value) in cases {
+            assert_eq!(parse_total(raw, None), None, "{raw}");
+            assert_eq!(parse_total(raw, Some(total)), Some(value), "{raw}");
+            assert_eq!(parse_total(raw, Some(total * 2)), None, "{raw}");
+            assert_eq!(digit_value(raw, total), Some(value), "{raw}");
+        }
+    }
+
+    #[test]
+    fn linear_resize_preserves_point_samples_when_downsampling() {
+        let image = RgbImage::from_fn(4, 1, |x, _| Rgb([if x == 1 { 255 } else { 0 }; 3]));
+        let resized = resize_linear(&image, 2, 1);
+        assert_eq!(resized[(0, 0)], Rgb([128; 3]));
+        assert_eq!(resized[(1, 0)], Rgb([0; 3]));
+    }
 
     #[test]
     fn parses_hud_without_inventing_punctuation_or_digits() {
@@ -575,11 +670,51 @@ mod tests {
     #[test]
     fn matching_digits_survive_percent_and_bracket_noise() {
         let cases: [(&[&str], u64, Value); 5] = [
-            (&["EXP 327024626 [68.67%]", "EXP 327024626 [68.67X", "EXP 327024626 68.67X"], 476_248_760, (327_024_626, 6867)),
-            (&["EXP 356500050 [74.86", "EXP 356500050 [74.86]", "EXP 356500050 74.86"], 476_248_760, (356_500_050, 7486)),
-            (&["EXP 338192007 [54.38X", "EXP 338192007 [54.38X", "EXP 338192007 54.38X"], 621_848_316, (338_192_007, 5438)),
-            (&["EXP 338720637 [54.47×", "EXP 338720637 [54.47×", "EXP 338720637 154.47×"], 621_848_316, (338_720_637, 5447)),
-            (&["EXP 347147565 [55.83×]", "EXP 347147565 [55.83×", "EXP 347147565 |55.83×"], 621_848_316, (347_147_565, 5583)),
+            (
+                &[
+                    "EXP 327024626 [68.67%]",
+                    "EXP 327024626 [68.67X",
+                    "EXP 327024626 68.67X",
+                ],
+                476_248_760,
+                (327_024_626, 6867),
+            ),
+            (
+                &[
+                    "EXP 356500050 [74.86",
+                    "EXP 356500050 [74.86]",
+                    "EXP 356500050 74.86",
+                ],
+                476_248_760,
+                (356_500_050, 7486),
+            ),
+            (
+                &[
+                    "EXP 338192007 [54.38X",
+                    "EXP 338192007 [54.38X",
+                    "EXP 338192007 54.38X",
+                ],
+                621_848_316,
+                (338_192_007, 5438),
+            ),
+            (
+                &[
+                    "EXP 338720637 [54.47×",
+                    "EXP 338720637 [54.47×",
+                    "EXP 338720637 154.47×",
+                ],
+                621_848_316,
+                (338_720_637, 5447),
+            ),
+            (
+                &[
+                    "EXP 347147565 [55.83×]",
+                    "EXP 347147565 [55.83×",
+                    "EXP 347147565 |55.83×",
+                ],
+                621_848_316,
+                (347_147_565, 5583),
+            ),
         ];
         for (raws, total, value) in cases {
             let accepted = digit_consensus(&weak_reads(raws, 0.93), total);
@@ -589,12 +724,20 @@ mod tests {
 
     #[test]
     fn digit_consensus_needs_total_two_reads_and_confidence() {
-        let noisy = ["EXP 338192007 [54.38X", "EXP 338192007 [54.38X", "EXP 338192007 54.38X"];
+        let noisy = [
+            "EXP 338192007 [54.38X",
+            "EXP 338192007 [54.38X",
+            "EXP 338192007 54.38X",
+        ];
         assert!(digit_consensus(&weak_reads(&noisy, 0.93), 29_715_818).is_none());
         assert!(digit_consensus(&weak_reads(&noisy, 0.80), 621_848_316).is_none());
         let single = ["EXP 338192007 [54.38X", "EXP 338192OO7 [54.38X", "garbage"];
         assert!(digit_consensus(&weak_reads(&single, 0.93), 621_848_316).is_none());
-        let dropped = ["EXP 32881886 [94.29X", "EXP. 3288188 [94.29X", "EXP 3288188 94.29X"];
+        let dropped = [
+            "EXP 32881886 [94.29X",
+            "EXP. 3288188 [94.29X",
+            "EXP 3288188 94.29X",
+        ];
         assert!(digit_consensus(&weak_reads(&dropped, 0.93), 34_873_700).is_none());
         assert_eq!(digit_value("EXP 107541.94%1", 29_715_818), None);
     }

@@ -90,7 +90,12 @@ class MesoAndProbesMixin:
             elif not session.meso.source[1] and character:
                 session.meso.check_source((session.meso.source[0], character, session.meso.source[2]))
         while not self.meso_results.empty():
-            generation, window, stamp, observed_character, value = self.meso_results.get_nowait()
+            item = self.meso_results.get_nowait()
+            if len(item) == 6:
+                generation, window, stamp, observed_character, value, result_frame = item
+            else:
+                generation, window, stamp, observed_character, value = item
+                result_frame = None
             if generation != self.generation or window is None or stamp < now - meso.END_WINDOW:
                 continue
             if not self.running:
@@ -148,7 +153,9 @@ class MesoAndProbesMixin:
                 self.meso_trade_threshold, first_seen=self.meso_confirmation.first_seen,
                 active_seconds=active_sec, when=now_wall)
             if len(session.meso.large_changes) > prev_large:
-                self._capture_meso_change_frame(session.session_id, len(session.meso.large_changes) - 1, generation, stamp)
+                self._capture_meso_change_frame(
+                    session.session_id, len(session.meso.large_changes) - 1,
+                    generation, stamp, frame=result_frame)
         if (not finishing and self.running and session.meso_dirty and session.rows and not session.ledger_dirty
                 and now - self.meso_last_flush >= 10):
             self.meso_last_flush = now
@@ -157,6 +164,14 @@ class MesoAndProbesMixin:
             except OSError as exc:
                 tracker.log_error('메소 기록 저장', exc)
         self.update_meso_display(now)
+
+    def _refresh_compact_meso(self, now):
+        if hasattr(self, 'compact_meso'):
+            compact_text, compact_tip = self.compact_meso_text(now)
+            if self.compact_meso.text() != compact_text:
+                self.compact_meso.setText(compact_text)
+            if self.compact_meso.toolTip() != compact_tip:
+                self.compact_meso.setToolTip(compact_tip)
 
     def update_meso_display(self, now):
         session = self.session
@@ -179,12 +194,7 @@ class MesoAndProbesMixin:
                 self.meso_rate_label.setText(rate_text)
             if self.meso_rate_label.toolTip() != rate_tip:
                 self.meso_rate_label.setToolTip(rate_tip)
-        if hasattr(self, 'compact_meso'):
-            compact_text, compact_tip = self.compact_meso_text(now)
-            if self.compact_meso.text() != compact_text:
-                self.compact_meso.setText(compact_text)
-            if self.compact_meso.toolTip() != compact_tip:
-                self.compact_meso.setToolTip(compact_tip)
+        self._refresh_compact_meso(now)
         self.update_meso_change_prompt()
 
     def update_meso_change_prompt(self):
@@ -281,13 +291,31 @@ class MesoAndProbesMixin:
                     f'{info["recent_delta"]:+,} (시간당 {info["recent_per_hour"]:+,.0f})')
         return ' · '.join(parts), tip
 
+    def _append_compact_potion(self, text, tip, delta=None):
+        potions_state = self.session.potions
+        used = potions_state.total_used()
+        if not potions_state.items or used <= 0:
+            return text, tip
+        cost = potions_state.total_cost()
+        if cost > 0:
+            text += f' · 물약 -{meso.format_short(cost, signed=False)}'
+            extra = f'포션 소모 {used:,}개 (-{cost:,} 메소)'
+            if delta is not None:
+                extra += f' · 물약비 제외 순메소 {delta - cost:+,}'
+        else:
+            text += f' · 포션 {used:,}개'
+            extra = f'포션 소모 {used:,}개'
+        tip = (tip + '\n' + extra) if tip else extra
+        return text, tip
+
     def compact_meso_text(self, now):
         balance = self.session.meso
         info = self._current_meso_rate(now)
         if self.running and self.meso_rechecking:
             current = balance.end if balance.end is not None else self.meso_confirmation.current
             prefix = f'메소 {current:,}' if current is not None else '메소'
-            return f'{prefix} · 재확인 중', '원본과 흑백 판독이 달라 다시 확인 중입니다.'
+            return self._append_compact_potion(
+                f'{prefix} · 재확인 중', '원본과 흑백 판독이 달라 다시 확인 중입니다.')
         if info is not None and info['delta'] is not None:
             delta_str = meso.format_short(info['delta'])
             if info['ready']:
@@ -299,17 +327,27 @@ class MesoAndProbesMixin:
             else:
                 text = f'메소 {delta_str} · 구간 {_clock_mmss(info["seconds"] or 0)}'
             _, tip = self.meso_rate_summary(now)
-            return text, tip
+            return self._append_compact_potion(text, tip, delta=info['delta'])
         if self.running:
             if balance.source_changed:
-                return '메소 확인 불가 · 창/캐릭터 변경', '캐릭터나 게임 창이 바뀌어 이번 메소 집계를 중단했습니다.'
+                return self._append_compact_potion(
+                    '메소 확인 불가 · 창/캐릭터 변경',
+                    '캐릭터나 게임 창이 바뀌어 이번 메소 집계를 중단했습니다.')
             if balance.start is not None:
-                return f'메소 {balance.start:,} · 변동/재확인 대기', '인벤토리를 다시 열거나 잔액이 바뀌면 순증감과 시급을 표시합니다.'
-            return '메소 대기 · 인벤토리 열면 측정', '측정 중 언제든 인벤토리를 열면 메소 측정이 시작됩니다.'
+                return self._append_compact_potion(
+                    f'메소 {balance.start:,} · 변동/재확인 대기',
+                    '인벤토리를 다시 열거나 잔액이 바뀌면 순증감과 시급을 표시합니다.')
+            return self._append_compact_potion(
+                '메소 대기 · 인벤토리 열면 측정',
+                '측정 중 언제든 인벤토리를 열면 메소 측정이 시작됩니다.')
         idle = getattr(self, 'idle_meso', None)
         if idle is not None:
-            return f'메소 {idle[3]:,} · 대기 중 확인됨', '자동 측정 시작 시 이 잔액을 시작 기준에 바로 반영합니다.'
-        return '메소 대기 · 인벤토리 열면 측정', '대기 중이나 측정 중 인벤토리를 열면 잔액을 읽습니다.'
+            return self._append_compact_potion(
+                f'메소 {idle[3]:,} · 대기 중 확인됨',
+                '자동 측정 시작 시 이 잔액을 시작 기준에 바로 반영합니다.')
+        return self._append_compact_potion(
+            '메소 대기 · 인벤토리 열면 측정',
+            '대기 중이나 측정 중 인벤토리를 열면 잔액을 읽습니다.')
 
     def meso_status(self, now):
         balance = self.session.meso
@@ -409,7 +447,7 @@ class MesoAndProbesMixin:
             return False
         return True
 
-    def _capture_meso_change_frame(self, session_id, index, generation, stamp):
+    def _capture_meso_change_frame(self, session_id, index, generation, stamp, *, frame=None):
         """Record change timestamp (for local potion cross-check) and pin exact frame for JEV."""
         import jev_assist
         stamps = getattr(self, 'meso_change_stamps', None)
@@ -421,8 +459,10 @@ class MesoAndProbesMixin:
             stamps.pop(next(iter(stamps)))
         if not getattr(self, 'jev_enabled', False) or not getattr(self, 'jev_full_screen', True):
             return
-        last = getattr(self, '_last_meso_frame', None)
-        frame = last[2] if (last is not None and last[0] == generation) else self.jev_frames.latest()
+        if frame is None:
+            last = getattr(self, '_last_meso_frame', None)
+            if last is not None and last[0] == generation and last[1] <= stamp:
+                frame = last[2]
         if frame is None:
             return
         store = getattr(self, 'meso_change_frames', None)
@@ -453,7 +493,7 @@ class MesoAndProbesMixin:
                     self.meso_preview_frame = (self.meso_reader.last_crop.copy(), stamp)
                 if self.running and manual_roi is None:
                     self.locate_inventory(source, stamp, frame)
-                self.meso_results.put((generation, window, stamp, character, value))
+                self.meso_results.put((generation, window, stamp, character, value, frame))
         except Exception as exc:
             tracker.log_error('메소 판독', exc)
         finally:
@@ -623,9 +663,11 @@ class MesoAndProbesMixin:
         has_slots = bool(getattr(self, 'potion_slots', ())) or bool(self.session.potions.items)
         if not has_slots:
             self.set_card_line(label, '', visible=False)
+            self._refresh_compact_meso(now)
             return
         active = self.session.active_elapsed(now) if self.session.started is not None else None
         text = self.session.potions.summary_text(active_seconds=active)
         if not text:
             text = f'포션 · 슬롯 {len(self.potion_slots)}개 인식 대기' if self.running else f'포션 · 슬롯 {len(self.potion_slots)}개 등록됨'
         self.set_card_line(label, text, visible=True)
+        self._refresh_compact_meso(now)

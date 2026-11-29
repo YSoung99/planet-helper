@@ -115,7 +115,7 @@ class LevelReadingTests(unittest.TestCase):
             self.assertEqual((level, ui_kind), (144, 'classic'))
             with patch('auto_hud.recognize', side_effect=[
                 ('LV. 1 4 4', .98), ('1 4 1', .86), ('144', .99),
-            ]):
+            ]), patch('auto_hud.classic_level_fallback', return_value=None):
                 with self.assertRaises(HudNotFound):
                     locator.read_level(image)
 

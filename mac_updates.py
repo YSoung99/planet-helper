@@ -47,16 +47,46 @@ def latest(current, asset_name=ASSET):
             return None, 'GitHub에 공개된 릴리스가 없습니다.'
         raise
     tag = release['tag_name']
+    verified = _release_asset(release, asset_name)
+    if version(tag) > version(current) and verified is not None:
+        return verified, f'{tag} 업데이트 가능'
+    if version(tag) > version(current) or not any(
+            asset.get('name') == asset_name for asset in release.get('assets', [])):
+        request = Request(f'https://api.github.com/repos/{REPO}/releases?per_page=10',
+                          headers={'Accept': 'application/vnd.github+json'})
+        try:
+            with urlopen(request, timeout=10, context=ssl.create_default_context(cafile=certifi.where())) as response:
+                releases = json.load(response)
+        except HTTPError:
+            releases = None
+        if isinstance(releases, list):
+            candidates = [found for item in releases
+                          if not item.get('draft') and not item.get('prerelease')
+                          and version(item.get('tag_name', ''))
+                          and (found := _release_asset(item, asset_name)) is not None]
+            if candidates:
+                newest = max(candidates, key=lambda found: version(found.tag))
+                if version(newest.tag) > version(current):
+                    return newest, f'{newest.tag} 업데이트 가능'
+                return None, '설치할 새 버전이 없습니다.'
+            return None, f'{tag} 릴리스에 검증 가능한 설치 파일이 없습니다.'
     if not version(tag) or version(tag) <= version(current):
         return None, '설치할 새 버전이 없습니다.'
-    for asset in release['assets']:
+    return None, f'{tag} 릴리스에 검증 가능한 설치 파일이 없습니다.'
+
+
+def _release_asset(release, asset_name):
+    tag = release.get('tag_name', '')
+    if not version(tag):
+        return None
+    for asset in release.get('assets', []):
         digest = asset.get('digest') or ''
         url = f'https://github.com/{REPO}/releases/download/{tag}/{asset_name}'
-        if (asset['name'] == asset_name and asset['browser_download_url'] == url
+        if (asset.get('name') == asset_name and asset.get('browser_download_url') == url
                 and re.fullmatch(r'sha256:[a-f0-9]{64}', digest)
-                and 0 < asset['size'] <= 1024**3):
-            return Release(tag, url, digest[7:], asset['size']), f'{tag} 업데이트 가능'
-    return None, f'{tag} 릴리스에 검증 가능한 설치 파일이 없습니다.'
+                and type(asset.get('size')) is int and 0 < asset['size'] <= 1024**3):
+            return Release(tag, url, digest[7:], asset['size'])
+    return None
 
 
 def verify(app, expected_version=None):

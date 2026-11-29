@@ -116,6 +116,20 @@ class LinuxUpdateBackend:
             subprocess.run(['/bin/bash', str(destination / 'install-linux.sh'), '--prepare'],
                            check=True, capture_output=True, timeout=600, env=env)
             entry(self.root, destination.name)
+            python = str(destination / '.venv/bin/python')
+            checked = subprocess.run([python, '-c', 'import tracker; print(tracker.APP_VERSION)'],
+                                     cwd=str(destination), check=True, capture_output=True,
+                                     text=True, timeout=30)
+            if (not mac_updates.version(release.tag)
+                    or mac_updates.version(checked.stdout.strip()) != mac_updates.version(release.tag)):
+                raise ValueError('릴리스와 앱의 버전이 일치하지 않습니다.')
+            extension = destination / '_planet_ocr.so'
+            if extension.is_file():
+                try:
+                    subprocess.run([python, '-c', 'import sys; sys.path.insert(0, "."); import _planet_ocr'],
+                                   cwd=str(destination), check=True, capture_output=True, timeout=30)
+                except (OSError, subprocess.SubprocessError):
+                    extension.unlink(missing_ok=True)
             return previous['current'], destination.name, destination
         except Exception:
             shutil.rmtree(destination)

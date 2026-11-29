@@ -5,6 +5,7 @@ import shutil
 import subprocess
 import sys
 import threading
+import time
 from pathlib import Path
 
 from PySide6.QtCore import QTimer
@@ -42,7 +43,6 @@ class UpdatePanel:
 
         self.timer = QTimer(controller.window)
         self.timer.timeout.connect(self.receive_result)
-        self.timer.start(250)
         self.periodic = QTimer(controller.window)
         self.periodic.timeout.connect(self.check)
         self.periodic.start(30 * 60 * 1000)
@@ -62,6 +62,8 @@ class UpdatePanel:
     def start(self, operation, task):
         self.busy = True
         self.refresh_buttons()
+        if not self.timer.isActive():
+            self.timer.start(250)
 
         def work():
             try:
@@ -85,7 +87,7 @@ class UpdatePanel:
         title = '이전 버전으로 롤백' if rollback else f'{release.tag} 업데이트'
         text = '설치가 완료되면 앱을 다시 엽니다.'
         if self.controller.running:
-            text = '진행 중인 측정을 저장하고 종료한 뒤 앱을 다시 엽니다.'
+            text = '진행 중인 측정을 저장하고 업데이트 후 이어서 진행합니다.'
         if QMessageBox.question(self.dialog, title, text) != QMessageBox.StandardButton.Yes:
             return
         self.status.setText(f'{title} 준비 중…')
@@ -96,11 +98,16 @@ class UpdatePanel:
         try:
             operation, value, error = self.results.get_nowait()
         except queue.Empty:
+            if not self.busy and self.timer.isActive():
+                self.timer.stop()
             return
         self.busy = False
+        if self.results.empty() and self.timer.isActive():
+            self.timer.stop()
         if error:
             tracker.log_error('업데이트 확인' if operation == 'check' else '앱 교체 준비', error)
-            reason = '업데이트를 확인할 수 없습니다.' if operation == 'check' else '앱을 교체할 수 없습니다.'
+            kind = type(error).__name__
+            reason = f'업데이트를 확인할 수 없습니다 ({kind}).' if operation == 'check' else f'앱을 교체할 수 없습니다 ({kind}).'
             self.status.setText(reason)
         elif operation == 'check':
             self.release, message = value
@@ -111,15 +118,38 @@ class UpdatePanel:
         self.refresh_buttons()
 
     def apply(self, prepared):
+        import records_backup
+        handoff = None
+        session = getattr(self.controller, 'session', None)
+        if (getattr(self.controller, 'running', False) and session is not None
+                and session.first is not None and not session.blocked):
+            repeat_state = getattr(getattr(self.controller, 'key_repeat', None), 'state', None)
+            repeat_enabled = bool(isinstance(repeat_state, dict) and repeat_state.get('enabled', False))
+            handoff = {
+                'session_id': session.session_id,
+                'baseline': list(session.first),
+                'running_before_update': True,
+                'boot_id': tracker.current_boot_id(),
+                'phase': 'waiting' if session.started is None else 'hunting',
+                'repeat_enabled': repeat_enabled,
+            }
+        checkpoint = tracker.BASE / 'pending-update.json'
         process = None
         try:
             process = self.backend.restart(prepared)
             if self.controller.shutdown():
+                if handoff is not None:
+                    handoff['snapshot_monotonic'] = time.monotonic()
+                    try:
+                        records_backup.atomic_write_json(checkpoint, handoff)
+                    except OSError as exc:
+                        tracker.log_error('업데이트 이어받기 저장', exc)
                 return
             self.status.setText('측정 기록 저장에 실패해 앱 교체를 중단했습니다.')
         except (OSError, ValueError) as exc:
             tracker.log_error('앱 교체', exc)
             self.status.setText('앱을 교체할 수 없습니다.')
+        checkpoint.unlink(missing_ok=True)
         if process is not None:
             process.terminate()
             process.wait()

@@ -1,4 +1,5 @@
 """Locate a Maple HUD using local pixels; never infer a level from EXP alone."""
+import hashlib
 import math
 import re
 import time
@@ -28,6 +29,18 @@ class Hud:
     window_id: object
     size: tuple
     ui_kind: str = 'unknown'
+    level_sig: bytes | None = None
+
+
+def _level_signature(image, level_roi):
+    """Fingerprint the level digits and the LV anchor immediately to their left."""
+    from window_capture import pixel_rect
+    x, y, width, height = pixel_rect(level_roi, *image.size)
+    margin = max(2, round(height * .15))
+    box = (max(0, x - max(round(width * 1.8), round(height * 3.2))),
+           max(0, y - margin), min(image.width, x + width + margin),
+           min(image.height, y + height + margin))
+    return hashlib.blake2b(image.crop(box).convert('RGB').tobytes(), digest_size=16).digest()
 
 
 def normalized(box, size):
@@ -168,7 +181,7 @@ class HudLocator:
                 if (anchor_score >= .90 and anchored_level and len(votes) == 1
                         and all(raw == anchored_level for raw, _ in readings)):
                     votes[int(anchored_level)] += 1
-                if not votes and kind == 'orange':
+                if (not votes or votes.most_common(1)[0][1] < 2) and kind == 'orange':
                     level = classic_level_fallback(self.engine, anchor, digits)
                     if level in tracker.EXP_TABLE:
                         votes[level] = 2
@@ -203,35 +216,50 @@ class HudLocator:
         return self.detector
 
     def locate(self, image, *, hint=None):
+        if (hint is not None and hint.level_sig is not None
+                and (image.info.get('window_id'), image.size) == (hint.window_id, hint.size)
+                and _level_signature(image, hint.level_roi) == hint.level_sig):
+            checked = self._verify_hint(image, hint, hint.level, hint.level_roi,
+                                        hint.ui_kind, hint.level_sig)
+            if checked is not None:
+                return checked
         level, level_roi, ui_kind = self.read_level(image)
+        level_sig = _level_signature(image, level_roi)
         # Fast periodic recheck path: when window, size, level and UI style still match a
         # previously confirmed HUD, verify its existing exp_roi directly (~20ms) instead of
         # re-running full-band PP-OCRv6_det_tiny (~1.3s CPU spike every 30s).
         if (hint is not None
                 and (image.info.get('window_id'), image.size, level, ui_kind)
                 == (hint.window_id, hint.size, hint.level, hint.ui_kind)):
-            import tracker
-            from temporal_ocr import consistent_value
-            from window_capture import pixel_rect
-            try:
-                px, py, pw, ph = pixel_rect(hint.exp_roi, *image.size)
-                value, score, _, _ = _read_exp_line(
-                    self.engine, image.crop((px, py, px+pw, py+ph)), time.monotonic(), level)
-                if value is not None and score >= .85 and consistent_value(value, tracker.EXP_TABLE[level], level):
-                    return Hud(level, value, hint.exp_roi, level_roi,
-                               image.info.get('window_id'), image.size, ui_kind)
-            except (ValueError, RuntimeError):
-                pass
+            checked = self._verify_hint(image, hint, level, level_roi, ui_kind, level_sig)
+            if checked is not None:
+                return checked
         # The classic EXP row is anchored to the bottom of the HUD. Keep
         # changing scenery above it out of text detection when possible.
         bands = (.93, .85) if ui_kind == 'classic' else (.85,)
         for band in bands:
             found = self._find_exp(image, level, level_roi, ui_kind, band)
             if len(found) == 1:
+                found[0].level_sig = level_sig
                 return found[0]
             if len(found) > 1:
                 raise HudNotFound('경험치 후보가 여러 곳이에요 · 수동 영역을 지정해 주세요')
         raise HudNotFound('경험치 위치 확인 중 · 하단 표시를 확인해 주세요')
+
+    def _verify_hint(self, image, hint, level, level_roi, ui_kind, level_sig):
+        import tracker
+        from temporal_ocr import consistent_value
+        from window_capture import pixel_rect
+        try:
+            px, py, pw, ph = pixel_rect(hint.exp_roi, *image.size)
+            value, score, _, _ = _read_exp_line(
+                self.engine, image.crop((px, py, px+pw, py+ph)), time.monotonic(), level)
+            if value is not None and score >= .85 and consistent_value(value, tracker.EXP_TABLE[level], level):
+                return Hud(level, value, hint.exp_roi, level_roi,
+                           image.info.get('window_id'), image.size, ui_kind, level_sig=level_sig)
+        except (ValueError, RuntimeError):
+            pass
+        return None
 
     def _find_exp(self, image, level, level_roi, ui_kind, band):
         import tracker

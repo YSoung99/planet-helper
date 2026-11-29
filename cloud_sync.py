@@ -81,7 +81,7 @@ def push(remote, base=None, name=None, *, exclude_sessions=None):
     return name
 
 
-def pull(remote, base=None, own=None):
+def pull(remote, base=None, own=None, *, exclude_sessions=None):
     """Merge every other computer's backup. Returns (files, records added, names added)."""
     if not valid_remote(remote):
         raise ValueError('클라우드 위치가 올바르지 않아요.')
@@ -101,7 +101,7 @@ def pull(remote, base=None, own=None):
         with tempfile.TemporaryDirectory(prefix='planet-cloud-') as folder:
             local = Path(folder)/name
             _run('copyto', _join(remote, name), str(local))
-            new, _, merged = records_backup.import_zip(local, base)
+            new, _, merged = records_backup.import_zip(local, base, exclude_sessions=exclude_sessions)
         files += 1; added += new; names += merged
     return files, added, names
 
@@ -110,7 +110,7 @@ def sync(remote, base=None, *, exclude_sessions=None):
     """Pull first so the upload already contains what other computers added."""
     if not valid_remote(remote):
         raise ValueError('클라우드 위치가 올바르지 않아요.')
-    files, added, names = pull(remote, base)
+    files, added, names = pull(remote, base, exclude_sessions=exclude_sessions)
     uploaded = push(remote, base, exclude_sessions=exclude_sessions)
     result = dict(time=time.time(), ok=True, files=files, added=added, names=names, uploaded=uploaded)
     save_state(result, base)

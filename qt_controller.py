@@ -769,23 +769,18 @@ class SharedController(MenuAndSettingsMixin, MesoAndProbesMixin, JevMixin, track
                 tracker.log_error('포션 아이콘 자르기', exc)
         self._potion_preset_generation = getattr(self, '_potion_preset_generation', 0) + 1
         token = self._potion_preset_generation
-        if self.jev_enabled and crop is not None and not self.jev_arbiter.in_backoff():
+
+        def on_preset(preset):
+            if not self.stop.is_set():
+                self.potion_preset_signals.ready.emit(token, roi, selection_image, crop, preset)
+
+        if (self.jev_enabled and crop is not None
+                and self.jev_arbiter.submit(
+                    ('potion_preset', token),
+                    lambda: jev_assist.ask_potion_preset(crop, propagate_unavailable=True),
+                    full_screen=False, label='포션 이름', priority=2, on_done=on_preset)):
             self.status.set('포션 아이콘 확인 중…')
-
-            def work():
-                try:
-                    preset = jev_assist.ask_potion_preset(crop)
-                except Exception as exc:
-                    tracker.log_error('포션 이름 확인', exc)
-                    preset = None
-                if not self.stop.is_set():
-                    self.potion_preset_signals.ready.emit(token, roi, selection_image, crop, preset)
-
-            try:
-                self.jev_arbiter.runner(work)
-                return
-            except RuntimeError as exc:
-                tracker.log_error('포션 이름 확인 시작', exc)
+            return
         self._finish_potion_slot(token, roi, selection_image, crop, None)
 
     def _finish_potion_slot(self, token, roi, selection_image, crop, preset):

@@ -283,7 +283,7 @@ POTION_PRESETS = [
 ]
 
 
-def ask_potion_preset(icon, *, timeout=5):
+def ask_potion_preset(icon, *, timeout=5, propagate_unavailable=False):
     """Quietly identify a common MapleStory potion icon to prefill name & NPC shop price, or None."""
     choices = [(str(i), desc) for i, (desc, _, _) in enumerate(POTION_PRESETS)]
     try:
@@ -294,6 +294,8 @@ def ask_potion_preset(icon, *, timeout=5):
             choices, context='JEV 포션 인식', minimum=0.80, timeout=timeout,
         )
     except jev.Unavailable:
+        if propagate_unavailable:
+            raise
         return None
     if picked is None:
         return None

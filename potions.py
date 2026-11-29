@@ -129,6 +129,7 @@ def valid_slot(entry):
 
 def clean_slots(entries):
     """Return a sanitized list of valid potion slot dicts."""
+    from window_capture import valid_roi
     if not isinstance(entries, list):
         return []
     result = []
@@ -142,8 +143,10 @@ def clean_slots(entries):
                 cleaned['icon'] = entry['icon']
             if entry.get('reference_height') is not None:
                 cleaned['reference_height'] = int(round(entry['reference_height']))
-            if isinstance(entry.get('roi'), dict):
-                cleaned['roi'] = {k: entry['roi'][k] for k in ('left', 'top', 'width', 'height', 'reference_aspect')}
+            roi = entry.get('roi')
+            aspect = roi.get('reference_aspect') if isinstance(roi, dict) else None
+            if valid_roi(roi) and type(aspect) in (int, float) and math.isfinite(aspect) and aspect > 0:
+                cleaned['roi'] = {k: roi[k] for k in ('left', 'top', 'width', 'height', 'reference_aspect')}
             result.append(cleaned)
     return result
 
@@ -545,7 +548,7 @@ class SessionPotions:
 
     def __init__(self, data=None):
         self.items = {}  # name -> dict(start, end, used, unit_cost, restocks)
-        self._recent_drops = {}  # name -> (stamp, before_drop, drop_amount)
+        self._recent_drops = {}  # name -> (stamp, before_drop, used_before_drop)
         self._restock_times = []  # monotonic stamps of confirmed restocks for meso cross-checking
         if isinstance(data, dict) and isinstance(data.get('items'), list):
             for entry in data['items']:
@@ -586,21 +589,24 @@ class SessionPotions:
             return True
         if value < prev:
             drop = prev - value
+            used_before_drop = entry['used']
             entry['used'] += drop
             entry['end'] = value
             if stamp is not None and (drop >= 10 or _is_digit_drop(prev, value)):
-                self._recent_drops[name] = (stamp, prev, drop)
+                recent = self._recent_drops.get(name)
+                if recent is None or not 0 <= stamp - recent[0] <= ROLLBACK_WINDOW:
+                    self._recent_drops[name] = (stamp, prev, used_before_drop)
             return True
         if value > prev:
             recent = self._recent_drops.pop(name, None)
             if recent is not None and stamp is not None:
-                drop_stamp, before_drop, drop_amount = recent
+                drop_stamp, before_drop, used_before_drop = recent
                 dt = stamp - drop_stamp
                 if (0 <= dt <= ROLLBACK_WINDOW and value <= before_drop
                         and (before_drop - value) <= max(15, int(dt * 2))):
                     # Reverted back to (or just below) pre-drop count shortly after a large/digit drop:
                     # roll back the OCR misread instead of inflating usage and counting a fake restock.
-                    entry['used'] = max(0, entry['used'] - drop_amount) + (before_drop - value)
+                    entry['used'] = used_before_drop + (before_drop - value)
                     entry['end'] = value
                     return True
             entry['restocks'] += 1

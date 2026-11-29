@@ -90,6 +90,12 @@ class NativeOcr:
             text, score = self.recognizer.text(rgb.tobytes(), width, height)
         return SimpleNamespace(txts=(text,), scores=(score,))
 
-    def read_exp(self, rgb, total):
+    def read_exp(self, rgb, total, *, allow_fast=True):
         with self.lock:
-            return self.recognizer.experience(rgb.tobytes(), rgb.width, rgb.height, total)
+            try:
+                return self.recognizer.experience(rgb.tobytes(), rgb.width, rgb.height, total, allow_fast)
+            except TypeError:
+                # An older extension cannot promise a medium-only reading.
+                if not allow_fast:
+                    raise
+                return self.recognizer.experience(rgb.tobytes(), rgb.width, rgb.height, total)
