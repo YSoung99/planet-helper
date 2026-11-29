@@ -213,37 +213,37 @@ def find_icon(frame, template_rgb, *, reference_height=None, threshold=ICON_MATC
     tmpl = np.asarray(template_rgb if template_rgb.mode == 'RGB' else template_rgb.convert('RGB'))
     mask3 = icon_mask(tw, th)
     if tw >= 24 and th >= 24 and search_gray_half is not None:
-        htw, hth = max(8, tw // 2), max(8, th // 2)
-        if htw < search_gray_half.shape[1] and hth < search_gray_half.shape[0]:
-            tmpl_gray = cv2.cvtColor(tmpl, cv2.COLOR_RGB2GRAY)
-            tmpl_half = cv2.resize(tmpl_gray, (htw, hth), interpolation=cv2.INTER_AREA)
-            mask_half = cv2.resize(mask3[:, :, 0], (htw, hth), interpolation=cv2.INTER_NEAREST)
-            coarse = cv2.matchTemplate(search_gray_half, tmpl_half, cv2.TM_CCOEFF_NORMED, mask=mask_half)
-            coarse = np.nan_to_num(coarse, nan=-1.0, posinf=-1.0, neginf=-1.0)
-            work = coarse.copy()
-            best = None
-            for _ in range(4):
-                _, cval, _, cloc = cv2.minMaxLoc(work)
-                if cval < 0.35:
-                    break
-                cx, cy = cloc
-                y0s, y1s = max(0, cy - max(4, hth // 2)), min(work.shape[0], cy + max(4, hth // 2) + 1)
-                x0s, x1s = max(0, cx - max(4, htw // 2)), min(work.shape[1], cx + max(4, htw // 2) + 1)
-                work[y0s:y1s, x0s:x1s] = -1.0
-                rx0 = max(0, cx * 2 - 6)
-                ry0 = max(0, cy * 2 - 6)
-                rx1 = min(sw_s, cx * 2 + tw + 6)
-                ry1 = min(sh_s, cy * 2 + th + 6)
-                if rx1 - rx0 < tw or ry1 - ry0 < th:
-                    continue
-                fine = cv2.matchTemplate(search[ry0:ry1, rx0:rx1], tmpl, cv2.TM_CCOEFF_NORMED, mask=mask3)
-                fine = np.nan_to_num(fine, nan=-1.0, posinf=-1.0, neginf=-1.0)
-                _, fval, _, floc = cv2.minMaxLoc(fine)
-                if best is None or fval > best[4]:
-                    best = (sx0 + rx0 + floc[0], sy0 + ry0 + floc[1], tw, th, float(fval))
-            if best is not None and best[4] >= threshold:
-                return best
-            return None
+        tmpl_gray = cv2.cvtColor(tmpl, cv2.COLOR_RGB2GRAY)
+        if float(tmpl_gray.std()) >= 15.0:
+            htw, hth = max(8, tw // 2), max(8, th // 2)
+            if htw < search_gray_half.shape[1] and hth < search_gray_half.shape[0]:
+                tmpl_half = cv2.resize(tmpl_gray, (htw, hth), interpolation=cv2.INTER_AREA)
+                mask_half = cv2.resize(mask3[:, :, 0], (htw, hth), interpolation=cv2.INTER_NEAREST)
+                coarse = cv2.matchTemplate(search_gray_half, tmpl_half, cv2.TM_CCOEFF_NORMED, mask=mask_half)
+                coarse = np.nan_to_num(coarse, nan=-1.0, posinf=-1.0, neginf=-1.0)
+                work = coarse.copy()
+                best = None
+                for _ in range(12):
+                    _, cval, _, cloc = cv2.minMaxLoc(work)
+                    if cval < 0.35:
+                        break
+                    cx, cy = cloc
+                    y0s, y1s = max(0, cy - max(4, hth // 2)), min(work.shape[0], cy + max(4, hth // 2) + 1)
+                    x0s, x1s = max(0, cx - max(4, htw // 2)), min(work.shape[1], cx + max(4, htw // 2) + 1)
+                    work[y0s:y1s, x0s:x1s] = -1.0
+                    rx0 = max(0, cx * 2 - 6)
+                    ry0 = max(0, cy * 2 - 6)
+                    rx1 = min(sw_s, cx * 2 + tw + 6)
+                    ry1 = min(sh_s, cy * 2 + th + 6)
+                    if rx1 - rx0 < tw or ry1 - ry0 < th:
+                        continue
+                    fine = cv2.matchTemplate(search[ry0:ry1, rx0:rx1], tmpl, cv2.TM_CCOEFF_NORMED, mask=mask3)
+                    fine = np.nan_to_num(fine, nan=-1.0, posinf=-1.0, neginf=-1.0)
+                    _, fval, _, floc = cv2.minMaxLoc(fine)
+                    if best is None or fval > best[4]:
+                        best = (sx0 + rx0 + floc[0], sy0 + ry0 + floc[1], tw, th, float(fval))
+                if best is not None and best[4] >= threshold:
+                    return best
     res = cv2.matchTemplate(search, tmpl, cv2.TM_CCOEFF_NORMED, mask=mask3)
     res = np.nan_to_num(res, nan=-1.0, posinf=-1.0, neginf=-1.0)
     _, best_val, _, best_loc = cv2.minMaxLoc(res)
@@ -277,26 +277,29 @@ def crop_digit_strip(frame, roi):
 
 
 def _judge_potion(arbiter, crop, first, second):
-    """Quietly break a 2-way OCR disagreement on a suspicious potion reading via JEV."""
-    if arbiter is None or first is None or second is None or first == second:
-        return None
+    """Quietly break a 2-way OCR disagreement on a suspicious potion reading via JEV.
+
+    Returns (value_or_None, pending_bool).
+    """
+    if arbiter is None or not arbiter.enabled() or first is None or second is None or first == second:
+        return None, False
     readings = (first, second)
     digest = hashlib.blake2b(f'{crop.size}:'.encode() + crop.tobytes(), digest_size=16).digest()
     question = ('potion', digest, readings)
     found, picked = arbiter.answer(question)
     if found:
-        return None if picked is None else readings[picked]
+        return (None if picked is None else readings[picked]), False
     import jev
     arbiter.submit(
         question,
         lambda: jev.pick_reading(crop, [str(v) for v in readings], 'potion count'),
         label='포션 판독', priority=2,
     )
-    return None
+    return None, True
 
 
-def recognize_count(crop, ocr_fn=None, *, arbiter=None, prev_value=None):
-    """Read an integer potion count (0..99999) from a quickslot digit strip, or None."""
+def _recognize_count(crop, ocr_fn=None, *, arbiter=None, prev_value=None):
+    """Internal count recognizer returning (value_or_None, pending_jev_bool)."""
     import numpy as np
     from PIL import Image, ImageOps
 
@@ -328,17 +331,22 @@ def recognize_count(crop, ocr_fn=None, *, arbiter=None, prev_value=None):
         and (val_w == 0 or (prev_value - val_w) >= LARGE_DROP_THRESHOLD or _is_digit_drop(prev_value, val_w))
     )
     if val_w is not None and not suspicious:
-        return val_w
+        return val_w, False
     padded_g = ImageOps.expand(enlarged, border=12, fill=(128, 128, 128))
     val_g = _parse_lines(run_ocr(padded_g))
     if val_w is None:
-        return val_g
+        return val_g, False
     if val_g is None or val_g == val_w:
-        return val_w
+        return val_w, False
     # Suspicious reading disagreed between white- and grey-padded OCR: let JEV quietly tie-break.
-    if arbiter is not None:
+    if arbiter is not None and arbiter.enabled():
         return _judge_potion(arbiter, crop, val_w, val_g)
-    return val_w
+    return val_w, False
+
+
+def recognize_count(crop, ocr_fn=None, *, arbiter=None, prev_value=None):
+    """Read an integer potion count (0..99999) from a quickslot digit strip, or None."""
+    return _recognize_count(crop, ocr_fn=ocr_fn, arbiter=arbiter, prev_value=prev_value)[0]
 
 
 def _parse_lines(lines):
@@ -519,14 +527,14 @@ class Reader:
             if cached is not None and cached[0] == crop.size and cached[1] == digest:
                 results.append((slot['name'], cached[2]))
                 continue
-            val = recognize_count(
+            val, pending = _recognize_count(
                 crop, ocr_fn=self.ocr_fn, arbiter=self.arbiter,
                 prev_value=self._last_values.get(key),
             )
             if val is not None:
                 self._cache[key] = (crop.size, digest, val)
                 self._last_values[key] = val
-            elif self.arbiter is None:
+            elif not pending:
                 self._cache[key] = (crop.size, digest, None)
             results.append((slot['name'], val))
         return results

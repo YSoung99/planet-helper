@@ -257,9 +257,28 @@ class HudLocator:
             if value is None or not consistent_value(value, tracker.EXP_TABLE[level], level):
                 continue
             roi = None
-            for pad in (max(3, round((bottom-y)*.25)), 3, 0):
-                candidate = normalized((max(0, x-pad), y, min(w, right+pad), bottom), image.size)
+            ch = bottom - y
+            cw = right - x
+            base_pad = max(3, round(ch*.25))
+            if ui_kind == 'new':
+                left_wide = min(round(ch*1.1), max(base_pad, round(cw*.16)))
+                left_mid = min(round(ch*.65), max(base_pad, round(cw*.10)))
+                right_cap = min(base_pad, max(3, round(cw*.06)))
+                pad_options = dict.fromkeys([
+                    (left_wide, right_cap), (left_mid, right_cap),
+                    (base_pad, base_pad), (3, 3), (0, 0),
+                ])
+            else:
+                right_wide = min(round(ch*.8), max(base_pad, round(cw*.12)))
+                pad_options = dict.fromkeys([
+                    (base_pad, right_wide), (base_pad, base_pad), (3, 3), (0, 0),
+                ])
+            for lpad, rpad in pad_options:
+                candidate = normalized((max(0, x-lpad), y, min(w, right+rpad), bottom), image.size)
                 px, py, pw, ph = pixel_rect(candidate, w, h)
+                if (px, py, px+pw, py+ph) == (x, y, right, bottom):
+                    roi = candidate
+                    break
                 checked = tracker.LineReader(self.engine).read(image.crop((px, py, px+pw, py+ph)),
                                                                time.monotonic(), force=True, level=level)[0]
                 if checked == value:
@@ -351,12 +370,13 @@ class AutomaticCapture:
             image.info.pop('full_game_image', None)
         return image
 
-    def read(self, generation, expected_level, baseline_set, include_full):
+    def read(self, generation, expected_level, baseline_set, include_full, *, allow_periodic_recheck=True):
         if generation != self.generation:
             self.reset()
             self.generation = generation
         now = self.clock()
-        if (self.hud is None or now >= self.next_check or now-self.verified_at > 8
+        periodic_due = allow_periodic_recheck and now >= self.next_check
+        if (self.hud is None or periodic_due or now-self.verified_at > 8
                 or (baseline_set and self.hud.level != expected_level)):
             return self._rediscover(now, expected_level, baseline_set, include_full)
         try:

@@ -70,6 +70,8 @@ def _join(remote, name):
 
 def push(remote, base=None, name=None, *, exclude_sessions=None):
     """Upload this computer's backup. Returns the uploaded file name."""
+    if not valid_remote(remote):
+        raise ValueError('클라우드 위치가 올바르지 않아요.')
     name = name or f'records-{computer_name()}.zip'
     with tempfile.TemporaryDirectory(prefix='planet-cloud-') as folder:
         archive = Path(folder)/name
@@ -81,6 +83,8 @@ def push(remote, base=None, name=None, *, exclude_sessions=None):
 
 def pull(remote, base=None, own=None):
     """Merge every other computer's backup. Returns (files, records added, names added)."""
+    if not valid_remote(remote):
+        raise ValueError('클라우드 위치가 올바르지 않아요.')
     own = own or f'records-{computer_name()}.zip'
     _run('mkdir', remote)  # the first computer to sync finds no folder yet
     try:
@@ -92,7 +96,7 @@ def pull(remote, base=None, own=None):
         name = entry.get('Name') if isinstance(entry, dict) else None
         if not (isinstance(name, str) and re.fullmatch(r'records-[A-Za-z0-9_-]+\.zip', name)) or name == own:
             continue
-        if entry.get('Size', 0) > 512*1024*1024:
+        if (entry.get('Size') or 0) > 512*1024*1024:
             continue
         with tempfile.TemporaryDirectory(prefix='planet-cloud-') as folder:
             local = Path(folder)/name
@@ -135,5 +139,7 @@ def describe(state):
     when = time.strftime('%m/%d %H:%M', time.localtime(state['time']))
     if not state.get('ok'):
         return f"{when} 동기화 실패 · {state.get('error', '')}"
-    return (f"{when} 동기화 · 다른 컴퓨터 백업 {state['files']}개 · "
-            f"새 기록 {state['added']}개 · 이름 {state['names']}개 합침")
+    if state.get('kind') == 'push':
+        return f'{when} 백업 올림'
+    return (f"{when} 동기화 · 다른 컴퓨터 백업 {state.get('files', 0)}개 · "
+            f"새 기록 {state.get('added', 0)}개 · 이름 {state.get('names', 0)}개 합침")

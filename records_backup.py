@@ -45,6 +45,8 @@ def backup_names(folder, *, exclude_sessions=None):
     folder = Path(folder)
     if not folder.is_dir():
         return []
+    if callable(exclude_sessions):
+        exclude_sessions = exclude_sessions()
     excluded = set(exclude_sessions or ())
     names = []
     for path in folder.iterdir():

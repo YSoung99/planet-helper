@@ -189,16 +189,23 @@ class Phase1CriticalBugTests(unittest.TestCase):
             detector = exp_buffs.Detector()
             self.assertEqual(detector.read(textured, root)['coupon'], 'inactive')
 
-            # Scale lock engages on match and auto-unlocks after 5 consecutive misses
+            # Scale lock engages on match, stays locked across normal misses, and re-locks on periodic re-probe
             with_buff = textured.copy()
             with_buff.paste(icon, (982, 88))
             self.assertEqual(detector.read(with_buff, root)['coupon'], 'active')
             self.assertIn(('coupon', with_buff.size), detector.locked_scales)
-            for i in range(exp_buffs.SCALE_UNLOCK_MISSES):
+            for i in range(exp_buffs.SCALE_RECHECK_MISSES - 1):
                 miss = textured.copy()
                 miss.putpixel((500 + i, 60), (255, 255, 255))
                 self.assertEqual(detector.read(miss, root)['coupon'], 'inactive')
-            self.assertNotIn(('coupon', with_buff.size), detector.locked_scales)
+                self.assertIn(('coupon', with_buff.size), detector.locked_scales)
+            # On the periodic SCALE_RECHECK_MISSES probe, a different scale (29px) re-detects and updates lock.
+            resized_buff = textured.copy()
+            resized_buff.paste(icon.resize((29, 29), Image.Resampling.BILINEAR), (982, 88))
+            self.assertEqual(detector.read(resized_buff, root)['coupon'], 'active')
+            new_scale = detector.locked_scales[('coupon', with_buff.size)]
+            self.assertNotEqual(new_scale, 37)
+            self.assertLessEqual(abs(new_scale - 29), 3)
 
             # Batched JEV call + BUFF_ACTIVE_TTL cap
             with patch.object(tracker, 'BASE', root):

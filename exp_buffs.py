@@ -11,6 +11,7 @@ INACTIVE_MAX_SCORE = .60
 MAX_GAP = 8.0
 SCALE_LOCK_HITS = 1
 SCALE_UNLOCK_MISSES = 5
+SCALE_RECHECK_MISSES = 15
 
 
 def template_path(base, kind):
@@ -114,10 +115,12 @@ class Detector:
         for kind, (_, _, patches) in templates.items():
             lock_key = (kind, frame.size)
             locked = self.locked_scales.get(lock_key)
-            if locked is not None:
+            misses = self._scale_misses.get(lock_key, 0)
+            reprobe = locked is not None and (misses + 1) % SCALE_RECHECK_MISSES == 0
+            if locked is not None and not reprobe:
                 sizes = [s for s in (locked, locked - 1, locked + 1) if s in patches]
             else:
-                previous = self.scales.get(kind, 37)
+                previous = self.scales.get(kind, locked or 37)
                 sizes = sorted(patches, key=lambda size: abs(size - previous))
             best_score = -1.0
             for size in sizes:
@@ -133,18 +136,13 @@ class Detector:
                     prev_hit = self._scale_hits.get(lock_key)
                     hits = (prev_hit[1] + 1) if (prev_hit and prev_hit[0] == size) else 1
                     self._scale_hits[lock_key] = (size, hits)
-                    if hits >= SCALE_LOCK_HITS:
+                    if hits >= SCALE_LOCK_HITS or reprobe:
                         self.locked_scales[lock_key] = size
                     matches[kind] = 'active'
                     locations[kind] = point
                     break
             if matches[kind] != 'active':
-                misses = self._scale_misses.get(lock_key, 0) + 1
-                self._scale_misses[lock_key] = misses
-                if locked is not None and misses >= SCALE_UNLOCK_MISSES:
-                    self.locked_scales.pop(lock_key, None)
-                    self._scale_hits.pop(lock_key, None)
-                    self._scale_misses[lock_key] = 0
+                self._scale_misses[lock_key] = misses + 1
                 if not blank and best_score < INACTIVE_MAX_SCORE:
                     matches[kind] = 'inactive'
         if len(locations) == 2:

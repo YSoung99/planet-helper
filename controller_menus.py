@@ -1,4 +1,5 @@
 """Context menu, settings dialogs, backup and cloud sync actions for SharedController."""
+from contextlib import nullcontext
 from datetime import datetime
 from pathlib import Path
 import threading
@@ -125,11 +126,10 @@ class MenuAndSettingsMixin:
 
     def run_auto_backup(self):
         """Daily copy of the records, in the background so startup stays quick."""
-        excluded = self._active_session_exclusions()
         def work():
             try:
                 import records_backup
-                records_backup.auto_backup(exclude_sessions=excluded)
+                records_backup.auto_backup(exclude_sessions=self._active_session_exclusions)
             except Exception as exc:
                 tracker.log_error('자동 백업', exc)
             if self.cloud_remote:
@@ -182,30 +182,55 @@ class MenuAndSettingsMixin:
     def cloud_work(self, push_only, manual):
         """Runs off the UI thread; reports through a queued signal."""
         import cloud_sync
-        remote = self.cloud_remote
-        if not remote:
+        if not self.cloud_remote:
             return
-        if not self.cloud_lock.acquire(blocking=False):
-            if manual:
-                self.cloud_signals.done.emit('이미 동기화 중이에요')
-            return
+        pending_lock = getattr(self, '_cloud_pending_lock', None)
+        guard = pending_lock if pending_lock is not None else nullcontext()
+        with guard:
+            acquired = self.cloud_lock.acquire(blocking=False)
+            if not acquired:
+                if manual:
+                    self.cloud_signals.done.emit('이미 동기화 중이에요')
+                elif push_only:
+                    self._cloud_pending_push = True
+                return
+        initial_manual, initial_push_only = manual, push_only
+        current_push_only = push_only
+        text = ''
         try:
-            excluded = self._active_session_exclusions()
-            if push_only:
-                cloud_sync.push(remote, exclude_sessions=excluded)
-                text = '구글 드라이브에 기록 올림'
-            else:
-                text = '구글 드라이브 ' + cloud_sync.describe(cloud_sync.sync(remote, exclude_sessions=excluded))
-        except Exception as exc:
-            tracker.log_error('구글 드라이브 동기화', exc)
-            try:
-                cloud_sync.save_state(dict(time=time.time(), ok=False, error=str(exc)[:120]))
-            except OSError:
-                pass
-            text = '구글 드라이브 동기화 실패 · last-error.log 확인'
+            while acquired:
+                remote = self.cloud_remote
+                if not remote:
+                    break
+                try:
+                    if current_push_only:
+                        uploaded = cloud_sync.push(remote, exclude_sessions=self._active_session_exclusions)
+                        cloud_sync.save_state(dict(time=time.time(), ok=True, kind='push', uploaded=uploaded))
+                        if not text:
+                            text = '구글 드라이브에 기록 올림'
+                    else:
+                        text = '구글 드라이브 ' + cloud_sync.describe(
+                            cloud_sync.sync(remote, exclude_sessions=self._active_session_exclusions))
+                except Exception as exc:
+                    tracker.log_error('구글 드라이브 동기화', exc)
+                    try:
+                        cloud_sync.save_state(dict(time=time.time(), ok=False, error=str(exc)[:120]))
+                    except OSError:
+                        pass
+                    if not text:
+                        text = '구글 드라이브 동기화 실패 · last-error.log 확인'
+                with guard:
+                    pending = bool(getattr(self, '_cloud_pending_push', False))
+                    self._cloud_pending_push = False
+                    if pending and self.cloud_remote and not (hasattr(self, 'stop') and self.stop.is_set()):
+                        current_push_only = True
+                        continue
+                    self.cloud_lock.release()
+                    acquired = False
         finally:
-            self.cloud_lock.release()
-        if manual or not push_only:
+            if acquired:
+                self.cloud_lock.release()
+        if (initial_manual or not initial_push_only) and text:
             self.cloud_signals.done.emit(text)
 
     def cloud_finished(self, text):
@@ -357,6 +382,7 @@ class MenuAndSettingsMixin:
             idx for idx, hint in suggestions.items()
             if hint in ('거래·구매·창고', '물약 구매') and idx not in reviewed
         }
+        shown = len(balance.large_changes)
         result = record_history.classify_meso_dialog(
             self.window, balance, title='이번 측정의 큰 메소 변동 분류',
             suggestions=suggestions, precheck=precheck)
@@ -364,13 +390,22 @@ class MenuAndSettingsMixin:
             return
         balance.marked = set(result)
         self.meso_prompt_session = self.session.session_id
-        self.meso_prompt_reviewed = set(range(len(balance.large_changes)))
-        self.session.meso_dirty = True
+        self.meso_prompt_reviewed = set(reviewed) | set(range(shown))
         if self.session.rows:
-            try:
-                self.save_summary()
-            except OSError as exc:
-                tracker.log_error('메소 변동 분류 저장', exc)
+            if not self.running or self.session.restored:
+                try:
+                    record_history.save_meso_marks(self.session.session_id, balance.marked)
+                    self.session.meso_dirty = False
+                except (OSError, ValueError) as exc:
+                    tracker.log_error('메소 변동 분류 저장', exc)
+            else:
+                self.session.meso_dirty = True
+                try:
+                    self.save_summary()
+                except OSError as exc:
+                    tracker.log_error('메소 변동 분류 저장', exc)
+        else:
+            self.session.meso_dirty = True
         self.update_meso_display(self._monotonic())
 
     def manage_potion_slots(self):

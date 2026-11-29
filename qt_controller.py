@@ -207,6 +207,10 @@ class CloudSignals(QObject):
     done = Signal(str)  # status text, delivered on the UI thread
 
 
+class PotionPresetSignals(QObject):
+    ready = Signal(int, object, object, object, object)
+
+
 class SnapshotSignals(QObject):
     ready = Signal(int,object)
     failed = Signal(int,str)
@@ -364,6 +368,9 @@ class SharedController(MenuAndSettingsMixin, MesoAndProbesMixin, JevMixin, track
         self.snapshot_signals = SnapshotSignals()
         self.snapshot_signals.ready.connect(self.present_window_selection)
         self.snapshot_signals.failed.connect(self.selection_failed)
+        self._potion_preset_generation = 0
+        self.potion_preset_signals = PotionPresetSignals()
+        self.potion_preset_signals.ready.connect(self._finish_potion_slot)
         self.status = Value('측정 시작으로 레벨·경험치 위치를 찾으세요')
         self.auto_rescan = threading.Event()
         self.auto_read_failures = 0
@@ -445,6 +452,8 @@ class SharedController(MenuAndSettingsMixin, MesoAndProbesMixin, JevMixin, track
         self.potion_slots = list(config.get('potion_slots', ()))
         self.cloud_remote = config.get('cloud_remote')
         self.cloud_lock = threading.Lock()
+        self._cloud_pending_lock = threading.Lock()
+        self._cloud_pending_push = False
         self.cloud_signals = CloudSignals()
         self.cloud_signals.done.connect(self.cloud_finished)
         self.recent_permission = start_worker and self.has_background_capture_permission()
@@ -748,7 +757,6 @@ class SharedController(MenuAndSettingsMixin, MesoAndProbesMixin, JevMixin, track
         self.status.set('메소 영역 자동 탐색으로 되돌림')
 
     def apply_potion_slot(self, roi, selection_image=None):
-        from PySide6.QtWidgets import QInputDialog
         self.cancel_selection()
         crop = None
         if selection_image is not None:
@@ -759,12 +767,35 @@ class SharedController(MenuAndSettingsMixin, MesoAndProbesMixin, JevMixin, track
                     crop = selection_image.crop((left, top, left + width, top + height)).convert('RGB')
             except (OSError, ValueError, RuntimeError) as exc:
                 tracker.log_error('포션 아이콘 자르기', exc)
+        self._potion_preset_generation = getattr(self, '_potion_preset_generation', 0) + 1
+        token = self._potion_preset_generation
+        if self.jev_enabled and crop is not None and not self.jev_arbiter.in_backoff():
+            self.status.set('포션 아이콘 확인 중…')
+
+            def work():
+                try:
+                    preset = jev_assist.ask_potion_preset(crop)
+                except Exception as exc:
+                    tracker.log_error('포션 이름 확인', exc)
+                    preset = None
+                if not self.stop.is_set():
+                    self.potion_preset_signals.ready.emit(token, roi, selection_image, crop, preset)
+
+            try:
+                self.jev_arbiter.runner(work)
+                return
+            except RuntimeError as exc:
+                tracker.log_error('포션 이름 확인 시작', exc)
+        self._finish_potion_slot(token, roi, selection_image, crop, None)
+
+    def _finish_potion_slot(self, token, roi, selection_image, crop, preset):
+        if token != getattr(self, '_potion_preset_generation', token) or self.stop.is_set():
+            return
+        from PySide6.QtWidgets import QInputDialog
         default_name = f'포션 {len(self.potion_slots) + 1}'
         default_cost = 0
-        if self.jev_enabled and crop is not None:
-            preset = jev_assist.ask_potion_preset(crop)
-            if preset is not None:
-                default_name, default_cost = preset
+        if preset is not None:
+            default_name, default_cost = preset
         name, ok = QInputDialog.getText(
             self.window, '포션 이름', '이 포션의 이름을 입력해 주세요. (예: 쭈쭈바, 맑은 물)\n단축키 위치가 바뀌어도 아이콘 이미지로 자동 추적해요.',
             text=default_name)
@@ -948,18 +979,18 @@ class SharedController(MenuAndSettingsMixin, MesoAndProbesMixin, JevMixin, track
             client = getattr(self.capture_clients, 'client', None)
             if client is not None and hasattr(client, 'close'): client.close()
 
-    def capture_frame(self, legacy_region, *, recent=False):
+    def capture_frame(self, legacy_region, *, recent=False, confirming=False):
         if not hasattr(self.capture_clients,'client'):
             self.capture_clients.client = self.capture_module().WindowCapture(**self.CAPTURE_OPTIONS)
         stamp = time.monotonic()
         generation = self.generation
         session = self.session
         models_available = map_name.available()
-        probe = ((models_available or (not recent and self.buff_has_templates))
+        probe = (not confirming and (models_available or (not recent and self.buff_has_templates))
                  and not self.hunt_activity_lock.locked()
                  and stamp >= getattr(self.capture_clients, 'next_activity_scan', 0)
                  and (not recent or stamp >= self.character_recheck_at))
-        meso_probe = (models_available and not self.meso_capture_lock.locked()
+        meso_probe = (not confirming and models_available and not self.meso_capture_lock.locked()
                       and ((not recent and session.meso_start_at is not None and session.meso_start_frame is None)
                            or (recent and self.collect_recent()))
                       and (generation != getattr(self.capture_clients, 'meso_generation', None)
@@ -976,7 +1007,8 @@ class SharedController(MenuAndSettingsMixin, MesoAndProbesMixin, JevMixin, track
                 automatic.reset()
             try:
                 image = automatic.read(generation, self.session.level,
-                                       not recent and self.session.first is not None, include_full)
+                                       not recent and self.session.first is not None, include_full,
+                                       allow_periodic_recheck=not confirming)
             except HudNotFound:
                 if not recent:
                     self.note_missing_hud(generation, getattr(automatic, 'last_full', None))

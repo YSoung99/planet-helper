@@ -125,6 +125,7 @@ class MesoAndProbesMixin:
                 continue
             if value is None:
                 self.meso_visible = False
+                self.meso_rechecking = False
             elif not self.meso_visible:
                 self.meso_opening += 1
                 self.meso_visible = True
@@ -205,20 +206,24 @@ class MesoAndProbesMixin:
                 from display_panel import resize
                 resize(self)
             return
-        idx = unreviewed[-1]
-        hint = self.meso_change_suggestion(idx, balance.large_changes[idx]) if hasattr(self, 'meso_change_suggestion') else None
         # Confident hunting profit / NPC loot sale: quietly keep as hunting income without nagging.
-        if hint == '사냥 획득':
-            self.meso_prompt_reviewed.add(idx)
-            unreviewed = [i for i in unreviewed if i != idx]
-            if not unreviewed:
-                if not prompt.isHidden():
-                    prompt.setVisible(False)
-                    from display_panel import resize
-                    resize(self)
-                return
+        hint = None
+        while unreviewed:
             idx = unreviewed[-1]
             hint = self.meso_change_suggestion(idx, balance.large_changes[idx]) if hasattr(self, 'meso_change_suggestion') else None
+            if hint == '사냥 획득':
+                self.meso_prompt_reviewed.add(idx)
+                unreviewed.pop()
+                hint = None
+                continue
+            break
+        if not unreviewed:
+            if not prompt.isHidden():
+                prompt.setVisible(False)
+                from display_panel import resize
+                resize(self)
+            return
+        idx = unreviewed[-1]
         text = f'큰 메소 변동 {balance.describe_change(idx)} · 눌러서 분류'
         if len(unreviewed) > 1:
             text += f' (+{len(unreviewed) - 1}건)'
@@ -414,13 +419,12 @@ class MesoAndProbesMixin:
         stamps[(session_id, index)] = stamp
         while len(stamps) > 32:
             stamps.pop(next(iter(stamps)))
-        if not getattr(self, 'jev_enabled', False):
+        if not getattr(self, 'jev_enabled', False) or not getattr(self, 'jev_full_screen', True):
             return
         last = getattr(self, '_last_meso_frame', None)
         frame = last[2] if (last is not None and last[0] == generation) else self.jev_frames.latest()
         if frame is None:
             return
-        self.jev_frames.remember(stamp, frame, force=True)
         store = getattr(self, 'meso_change_frames', None)
         if store is None:
             store = {}

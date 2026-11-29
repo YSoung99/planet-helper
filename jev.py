@@ -213,15 +213,25 @@ class Arbiter:
             base += f' · 최근 {label}: {outcome}'
         return base
 
+    def _eligible_locked(self, key, now, full_screen, priority):
+        effective_next = self.next_at
+        if priority >= 2 and self.last_wait <= self.cooldown:
+            # High-priority blocking tie-breaks (EXP/meso OCR) wait at most 3s instead of full cooldown.
+            effective_next = min(self.next_at, self.last_done + min(self.cooldown, 3.0))
+        return not (key in self.answers or self.busy is not None or now < effective_next
+                    or not self.enabled() or (full_screen and not self.full_screen_enabled()))
+
+    def in_backoff(self):
+        with self.lock:
+            return bool(self.last_wait > self.cooldown and self.clock() < self.next_at)
+
+    def can_submit(self, key, *, full_screen=False, priority=0):
+        with self.lock:
+            return self._eligible_locked(key, self.clock(), full_screen, priority)
+
     def submit(self, key, question, *, full_screen=False, label='', priority=0):
         with self.lock:
-            now = self.clock()
-            effective_next = self.next_at
-            if priority >= 2 and self.last_wait <= self.cooldown:
-                # High-priority blocking tie-breaks (EXP/meso OCR) wait at most 3s instead of full cooldown.
-                effective_next = min(self.next_at, self.last_done + min(self.cooldown, 3.0))
-            if (key in self.answers or self.busy is not None or now < effective_next
-                    or not self.enabled() or (full_screen and not self.full_screen_enabled())):
+            if not self._eligible_locked(key, self.clock(), full_screen, priority):
                 return False
             self.busy = key
             self.calls += 1

@@ -26,6 +26,8 @@ class JevMixin:
         self.jev_enabled = enabled
         self.jev_revision += 1
         self.jev_status_session = None
+        if getattr(self, 'potion_reader', None) is not None:
+            self.potion_reader._cache.clear()
         self.set_jev_status('')
         self.update_jev_button()
         self.save_config()
@@ -166,6 +168,10 @@ class JevMixin:
             answered_at = {}
             self._jev_buff_answered = answered_at
         pending = []
+        batch_candidates = dict.fromkeys([
+            ('buff-batch', tuple(sorted(k for k, v in readings.items() if v != 'unregistered')), bucket),
+            ('buff-batch', tuple(sorted(exp_buffs.LABELS)), bucket),
+        ])
         for kind, value in readings.items():
             if value != 'unknown':
                 continue
@@ -177,6 +183,19 @@ class JevMixin:
                     readings[kind] = verdict
                 elif verdict == 'inactive':
                     readings[kind] = verdict
+                continue
+            for batch_key in batch_candidates:
+                b_found, verdicts = self.jev_arbiter.answer(batch_key)
+                if b_found and isinstance(verdicts, dict) and kind in verdicts:
+                    when = answered_at.setdefault(batch_key, stamp)
+                    verdict = verdicts[kind]
+                    if verdict == 'active' and stamp - when <= self.BUFF_ACTIVE_TTL:
+                        readings[kind] = verdict
+                    elif verdict == 'inactive':
+                        readings[kind] = verdict
+                    found = True
+                    break
+            if found:
                 continue
             pending.append(kind)
         if not pending:
@@ -245,17 +264,21 @@ class JevMixin:
             return
         missing = getattr(self, 'meso_missing', None)
         if missing is None or missing[0] != source:
-            self.meso_missing = (source, stamp, None, None)
+            self.meso_missing = (source, stamp, None, None, 0)
             return
-        _, since, asked, asked_at = missing
+        _, since, asked, asked_at = missing[:4]
+        hint_misses = missing[4] if len(missing) > 4 else 0
         if asked is not None:
             found, answer = self.jev_arbiter.answer(asked)
             if not found:
                 return
             if answer not in (None, 'closed'):
-                reader.hint = jev_assist.quadrant_region(answer)
-                self.meso_inventory_closed = False
-                return
+                if hint_misses < 2:
+                    reader.hint = jev_assist.quadrant_region(answer)
+                    self.meso_inventory_closed = False
+                    self.meso_missing = (source, since, asked, asked_at, hint_misses + 1)
+                    return
+                reader.hint = None
             self.meso_inventory_closed = answer == 'closed'
             if stamp - asked_at < jev_assist.MESO_CLOSED_SECONDS:
                 return
@@ -264,7 +287,7 @@ class JevMixin:
         question = ('inventory', source, stamp)
         if self.jev_arbiter.submit(question, lambda: jev_assist.ask_inventory(frame),
                                    full_screen=True, label='인벤토리 위치', priority=1):
-            self.meso_missing = (source, since, question, stamp)
+            self.meso_missing = (source, since, question, stamp, 0)
 
     def _local_change_hint(self, change):
         """Infer an obvious efficiency-change cause from local buff records before calling JEV."""
@@ -286,6 +309,8 @@ class JevMixin:
         found, tag = self.jev_arbiter.answer(question)
         if found:
             return tag
+        if not self.jev_arbiter.can_submit(question, full_screen=True, priority=0):
+            return None
         before = self.jev_frames.before(self.session.started + (change['minute'] - 1) * 60)
         after = self.jev_frames.latest(since=self.session.started + change['minute'] * 60)
         if before is not None and after is not None:
@@ -307,7 +332,7 @@ class JevMixin:
         found, verdict = self.jev_arbiter.answer(question)
         if found:
             return verdict
-        if not self.running:
+        if not self.running or not self.jev_arbiter.can_submit(question, full_screen=True, priority=1):
             return None
         frames_map = getattr(self, 'meso_change_frames', None)
         encoded = frames_map.get((self.session.session_id, index)) if frames_map else None
@@ -338,10 +363,11 @@ class JevMixin:
             question = ('stall', session.session_id, activity.gained)
             found, reason = self.jev_arbiter.answer(question)
             if not found:
-                frame = self.jev_frames.latest(since=activity.gained + 30)
-                if frame is not None:
-                    self.jev_arbiter.submit(question, lambda: jev_assist.ask_stall(frame),
-                                            full_screen=True, label='멈춘 이유', priority=1)
+                if self.jev_arbiter.can_submit(question, full_screen=True, priority=1):
+                    frame = self.jev_frames.latest(since=activity.gained + 30)
+                    if frame is not None:
+                        self.jev_arbiter.submit(question, lambda: jev_assist.ask_stall(frame),
+                                                full_screen=True, label='멈춘 이유', priority=1)
             elif reason:
                 minutes = int(now - activity.gained) // 60
                 stall = f'경험치 멈춤 {minutes}분 · {reason}'
@@ -397,6 +423,7 @@ class JevMixin:
         change = getattr(self, 'pending_change', None)
         if change is None:
             return
+        session_id = self.session.session_id
         import segments
         suggestion = self.change_suggestion(change)
         text, ok = QInputDialog.getText(
@@ -408,7 +435,7 @@ class JevMixin:
         if not ok:
             return
         try:
-            segments.save_tag(self.session.session_id, change['minute'], text)
+            segments.save_tag(session_id, change['minute'], text)
         except OSError as exc:
             tracker.log_error('효율 변화 태그 저장', exc)
             return

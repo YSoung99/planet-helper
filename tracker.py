@@ -26,7 +26,7 @@ RESOURCES = Path(getattr(sys, '_MEIPASS', Path(__file__).resolve().parent))
 BASE = Path(os.environ.get('PLANET_EXP_DATA_DIR') or (
     Path.home()/'Library'/'Application Support'/'Maple Planet Helper Auto Trial'
     if sys.platform == 'darwin' else Path(__file__).resolve().parent))
-APP_VERSION = '1.4.43'
+APP_VERSION = '1.4.44'
 MAX_BOUNDARY_GAP = 10.0
 BURNING_MAX_LEVEL = 120  # Planet Up & Up grants one bonus level, capped at 120.
 REST_AFTER = 180.0  # EXP unchanged this long: rest counted from the last gain
@@ -396,7 +396,7 @@ def create_ocr_engine(*, prefer_native=True):
             return TwoTierOcr(medium, fast)
         except Exception as exc:
             log_error('경량 OCR 초기화 · 기본 모델 사용', exc)
-    return medium
+    return TwoTierOcr(medium, None)
 
 def capture_image(capture, region):
     from PIL import Image
@@ -580,6 +580,9 @@ class LineReader:
         def recognize(prepared):
             readings.append(run_variant(self.engine, prepared))
         recognize(rgb_image)
+        if fast_readings and not any(any(ch.isdigit() for ch in entry[2]) for entry in (readings[0], *fast_readings)):
+            self.last_readings = [readings[0][2]]
+            return (None, readings[0][1], readings[0][2], False)
         if fast_readings and total and readings[0][0] is not None and readings[0][1] >= self.CROSS_MIN_SCORE and _agrees(readings[0][0], total):
             med_val, med_score, med_raw = readings[0]
             cross = [entry for entry in fast_readings
@@ -1206,12 +1209,14 @@ class MeasurementCore:
             or self.session.exp_buffs_dirty or self.session.potions_dirty
         ):
             return True
+        prev_ended, prev_reason = self.session.ended, self.session.stop_reason
         self.session.finish(time.monotonic(), reason)
         try:
             self.save_observation()
             self.save_warning = ''
             return True
         except OSError as exc:
+            self.session.ended, self.session.stop_reason = prev_ended, prev_reason
             log_error('최종 기록 저장', exc)
             self.save_warning = '최종 저장 실패 · CSV로 별도 보관'
             self.status.set('저장 실패 · 기록 유지 중 · 저장 위치 확인')
@@ -1275,14 +1280,29 @@ class MeasurementCore:
                             verification_wait += time.monotonic()-started
                             return interrupted
 
-                        def take_frame(force=False):
+                        def take_frame(force=False, *, confirming=False):
                             capture_started = time.monotonic()
                             capture_wall = time.time()
                             custom_capture = getattr(self, 'capture_frame', None)
                             if recent:
-                                image = custom_capture(region, recent=True)
+                                if confirming:
+                                    try:
+                                        image = custom_capture(region, recent=True, confirming=True)
+                                    except TypeError:
+                                        image = custom_capture(region, recent=True)
+                                else:
+                                    image = custom_capture(region, recent=True)
                             else:
-                                image = custom_capture(region) if callable(custom_capture) else capture_image(capture, region)
+                                if callable(custom_capture):
+                                    if confirming:
+                                        try:
+                                            image = custom_capture(region, confirming=True)
+                                        except TypeError:
+                                            image = custom_capture(region)
+                                    else:
+                                        image = custom_capture(region)
+                                else:
+                                    image = capture_image(capture, region)
                             capture_finished = time.monotonic()
                             observed = (capture_started+capture_finished)/2
                             pixels = np.asarray(image)
@@ -1316,7 +1336,7 @@ class MeasurementCore:
                             if (recent_previous and recent_previous[:2] == (generation, initial['capture_context'])
                                     and 0 < initial['observed_at']-recent_previous[2] <= MAX_BOUNDARY_GAP):
                                 previous = recent_previous[3]
-                        selected,evidence,frames=verify(initial,take_frame,observed_total,previous,
+                        selected,evidence,frames=verify(initial,lambda f: take_frame(f, confirming=True),observed_total,previous,
                             lambda: generation != self.generation or recent == self.running or self.stop.is_set()
                             or (recent and not collect_recent()), wait_for_confirmation,
                             level=observed_level)
@@ -1343,8 +1363,11 @@ class MeasurementCore:
                         frame=selected or frames[-1]
                         image=frame['image'];observed_at=frame['observed_at']
                         self.preview_frame=(image.copy(),time.monotonic())
-                        if previous_capture is not None:self.scan_seconds=observed_at-previous_capture
-                        previous_capture=observed_at
+                        if previous_capture is not None and previous_capture[0] == generation:
+                            self.scan_seconds = observed_at - previous_capture[1]
+                        else:
+                            self.scan_seconds = 0
+                        previous_capture = (generation, observed_at)
                         details=dict(cached=frame['reused'],covered=frame['covered'],image=image.copy(),
                             ocr_engine='rust' if reader.native is not None else 'python',
                             full_game_image=image.info.get('full_game_image'),
@@ -1517,9 +1540,9 @@ class MeasurementCore:
             anchor_time, anchor_exp = self.session.rate_anchor
             summary['rate_anchor'] = [round((anchor_time-self.session.started)*1000),
                                       anchor_exp-self.session.first[0]]
-        temp = folder/(self.session.session_id+'.json.tmp')
-        temp.write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding='utf-8')
-        temp.replace(folder/(self.session.session_id+'.json'))
+        import records_backup
+        with records_backup.SHARED_JSON_LOCK:
+            records_backup.atomic_write_json(folder/(self.session.session_id+'.json'), summary)
         self._last_summary_flush = now
         self._last_summary_session = self.session.session_id
         self._last_summary_started = self.session.started
@@ -1538,11 +1561,15 @@ class MeasurementCore:
         folder.mkdir(exist_ok=True)
         now_mono = time.monotonic()
         status_text = self.status.get()
-        audit_sig = (self.session.session_id, accepted, value, self.session.last, status_text,
-                     details.get('covered', False), details.get('verification_save_error'))
+        status_key = status_text.partition(' · 갱신 ')[0]
+        temporal = details.get('temporal')
+        temporal_reason = temporal.get('reason') if isinstance(temporal, dict) else None
+        audit_sig = (self.session.session_id, accepted, value, raw[:180], self.session.last,
+                     status_key, details.get('covered', False), details.get('verification_save_error'),
+                     temporal_reason)
         prev_sig = getattr(self, '_last_audit_sig', None)
         prev_at = getattr(self, '_last_audit_at', None)
-        if not (accepted and prev_sig == audit_sig and prev_at is not None
+        if not (prev_sig == audit_sig and prev_at is not None
                 and now_mono - prev_at < self.AUDIT_UNCHANGED_SECONDS):
             record = {'app_version':APP_VERSION,'time':time.time(),'capture_time_estimate':time.time()+observed_at-time.monotonic(),
                       'raw':raw[:180],'value':value,'ocr_score':float(score),'accepted':accepted,
