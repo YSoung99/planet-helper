@@ -8,7 +8,7 @@ from pathlib import Path
 
 class StartCaptures:
     STAGES = ('first-frame', 'baseline', 'hunt-start')
-    KEEP_SESSIONS = 10
+    KEEP_SESSIONS = 6
 
     def __init__(self, folder, keep=KEEP_SESSIONS):
         self.folder = Path(folder)
@@ -43,7 +43,7 @@ class StartCaptures:
     def _atomic_image(image, destination):
         temporary = destination.with_suffix('.png.tmp')
         try:
-            image.save(temporary, format='PNG')
+            image.save(temporary, format='PNG', compress_level=6)
             temporary.replace(destination)
         finally:
             temporary.unlink(missing_ok=True)

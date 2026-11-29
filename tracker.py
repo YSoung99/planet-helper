@@ -26,7 +26,7 @@ RESOURCES = Path(getattr(sys, '_MEIPASS', Path(__file__).resolve().parent))
 BASE = Path(os.environ.get('PLANET_EXP_DATA_DIR') or (
     Path.home()/'Library'/'Application Support'/'Maple Planet Helper Auto Trial'
     if sys.platform == 'darwin' else Path(__file__).resolve().parent))
-APP_VERSION = '1.4.45'
+APP_VERSION = '1.4.46'
 MAX_BOUNDARY_GAP = 10.0
 BURNING_MAX_LEVEL = 120  # Planet Up & Up grants one bonus level, capped at 120.
 REST_AFTER = 180.0  # EXP unchanged this long: rest counted from the last gain
@@ -53,15 +53,17 @@ def log_error(context, error):
         pass
 
 
-DIAGNOSTIC_SUFFIXES = ('-audit.jsonl', '-last-accepted.png', '-last-rejected.png')
+DIAGNOSTIC_SUFFIXES = ('-audit.jsonl', '-audit.jsonl.gz', '-last-accepted.png', '-last-rejected.png')
+AUDIT_COMPRESS_MIN_BYTES = 200_000
 
 
 def prune_diagnostics(base=None, keep=20, log_limit=1_000_000, log_keep=200_000,
                       audit_bytes_limit=100_000_000):
-    """Keep diagnostics for the newest `keep` measurements, cap total audit size and launch.log.
+    """Keep diagnostics for the newest `keep` measurements, compress older large audits, and cap launch.log.
 
     Hunting records (CSV/JSON) are never touched. Returns the number of files removed.
     """
+    import gzip
     base = Path(base or BASE)
     folder = base/'records'
     removed = 0
@@ -77,6 +79,23 @@ def prune_diagnostics(base=None, keep=20, log_limit=1_000_000, log_keep=200_000,
             for path in sessions[session_id]:
                 path.unlink(missing_ok=True); removed += 1
         kept_ids = ordered[-keep:] if keep else []
+        # Gzip-compress older finished large audit logs (~10x disk savings) while leaving the newest active session plain.
+        for sid in kept_ids[:-1]:
+            plain = folder / f'{sid}-audit.jsonl'
+            gz = folder / f'{sid}-audit.jsonl.gz'
+            try:
+                if plain.is_file() and not gz.exists() and plain.stat().st_size >= AUDIT_COMPRESS_MIN_BYTES:
+                    tmp = folder / f'.{sid}-audit.jsonl.gz.tmp'
+                    try:
+                        with plain.open('rb') as src, gzip.open(tmp, 'wb', compresslevel=6) as dst:
+                            shutil.copyfileobj(src, dst)
+                        tmp.replace(gz)
+                        plain.unlink(missing_ok=True)
+                        sessions[sid] = [gz if p == plain else p for p in sessions[sid]]
+                    finally:
+                        tmp.unlink(missing_ok=True)
+            except OSError:
+                pass
         if audit_bytes_limit and len(kept_ids) > 1:
             total_bytes = 0
             sizes = {}
@@ -220,10 +239,12 @@ def parse(text, total=None):
     value=_parse_line(text,total)
     if value is not None or not total:return value
     # Punctuation noise seen in real OCR output: a doubled opening bracket
-    # ("[(50.04%]") or a space before the decimal point ("[41 .59%]").
+    # ("[(50.04%]"), a space before the decimal point ("[41 .59%]"), or "%"
+    # misread as "k"/"K" before a closing bracket ("43458794[15.55k]").
     # Digits are never added or removed, and the level total must agree.
     cleaned=re.sub(r'([\[({])\s*[\[({]+',r'\1',text)
     cleaned=re.sub(r'([\[({]\s*\d{1,2})\s+([.,]\d{2})',r'\1\2',cleaned)
+    cleaned=re.sub(r'(\d{1,2}[.,]\d{2})\s*[kK]\s*([\])}]+)',r'\1%\2',cleaned)
     if cleaned==text:return None
     value=_parse_line(cleaned,total)
     return value if value is not None and _agrees(value,total) else None
@@ -255,7 +276,7 @@ def _digit_reading(text, total):
     # vanish, and "[" may turn into "|" or a leading "1" ("154.47×"). Digits are never
     # added or removed, and the level total must agree with the result.
     match=re.fullmatch(r'\s*(?:EXP[.:]?\s*)?((?:\d{1,3}(?:,\d{3})+)|\d{1,12})(?:\s+[\[({|]?|[\[({|])'
-                       r'(\d{1,3}[.,]\d{2})\s*[%％xX×]?\s*[\])}]{0,3}\s*',text,re.IGNORECASE)
+                       r'(\d{1,3}[.,]\d{2})\s*[%％xX×kK]?\s*[\])}]{0,3}\s*',text,re.IGNORECASE)
     if not match or not total:return None
     exp=int(match[1].replace(',',''))
     pct=match[2].replace(',','.')
@@ -1361,6 +1382,39 @@ class MeasurementCore:
                             lambda: generation != self.generation or recent == self.running or self.stop.is_set()
                             or (recent and not collect_recent()), wait_for_confirmation,
                             level=observed_level)
+                        # If fast-tier mobile OCR dropped the cycle as inconsistent/insufficient (e.g. a
+                        # bar-edge '8'->'3' or '-' glitch on one of the 3 already-captured frames), re-read
+                        # those exact captured frames with full PP-OCRv6_rec_medium before rejecting.
+                        if (not recent and selected is None
+                                and evidence['reason'] in ('inconsistent', 'insufficient')
+                                and frames and (getattr(reader, 'native', None) is not None
+                                                or getattr(reader, 'fast', None) is not None)
+                                and any(f.get('rejection_reason') is None and 'image' in f for f in frames)):
+                            from temporal_ocr import decide, pixel_hash
+                            re_frames = []
+                            for f in frames:
+                                if f.get('rejection_reason') is None and 'image' in f:
+                                    lvl = f['image'].info.get('detected_level', self.session.level)
+                                    try:
+                                        mv, ms, mr, _ = reader.read(f['image'], f['observed_at'], force=True,
+                                                                    level=lvl, allow_fast=False)
+                                    except TypeError:
+                                        mv, ms, mr = f['value'], f['score'], f['raw']
+                                    re_frames.append(dict(f, value=mv, score=ms, raw=mr,
+                                                          variants=list(reader.last_readings)))
+                                else:
+                                    re_frames.append(f)
+                            idx, new_reason = decide(re_frames, observed_total, observed_level)
+                            if idx is not None:
+                                frames = re_frames
+                                selected = frames[idx]
+                                evidence = {
+                                    'checked': True, 'reason': new_reason, 'selected': idx,
+                                    'frames': [{'capture_time': f['observed_at'], 'value': f['value'],
+                                                'score': float(f['score']), 'raw': f['raw'][:180],
+                                                'pixel_hash': pixel_hash(f['image']) if 'image' in f else None,
+                                                'rejection_reason': f.get('rejection_reason')} for f in frames],
+                                }
                         if evidence['reason']=='cancelled':continue
                         if recent:
                             frame = selected or frames[-1]

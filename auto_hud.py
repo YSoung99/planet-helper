@@ -202,8 +202,26 @@ class HudLocator:
             logging.getLogger('RapidOCR').setLevel(logging.ERROR)
         return self.detector
 
-    def locate(self, image):
+    def locate(self, image, *, hint=None):
         level, level_roi, ui_kind = self.read_level(image)
+        # Fast periodic recheck path: when window, size, level and UI style still match a
+        # previously confirmed HUD, verify its existing exp_roi directly (~20ms) instead of
+        # re-running full-band PP-OCRv6_det_tiny (~1.3s CPU spike every 30s).
+        if (hint is not None
+                and (image.info.get('window_id'), image.size, level, ui_kind)
+                == (hint.window_id, hint.size, hint.level, hint.ui_kind)):
+            import tracker
+            from temporal_ocr import consistent_value
+            from window_capture import pixel_rect
+            try:
+                px, py, pw, ph = pixel_rect(hint.exp_roi, *image.size)
+                value, score, _, _ = _read_exp_line(
+                    self.engine, image.crop((px, py, px+pw, py+ph)), time.monotonic(), level)
+                if value is not None and score >= .85 and consistent_value(value, tracker.EXP_TABLE[level], level):
+                    return Hud(level, value, hint.exp_roi, level_roi,
+                               image.info.get('window_id'), image.size, ui_kind)
+            except (ValueError, RuntimeError):
+                pass
         # The classic EXP row is anchored to the bottom of the HUD. Keep
         # changing scenery above it out of text detection when possible.
         bands = (.93, .85) if ui_kind == 'classic' else (.85,)
@@ -357,7 +375,10 @@ class AutomaticCapture:
         self.hud = None
         self.last_full = full
         try:
-            hud = self.locator.locate(full)
+            if prev_hud is not None and isinstance(self.locator, HudLocator):
+                hud = self.locator.locate(full, hint=prev_hud)
+            else:
+                hud = self.locator.locate(full)
         except HudNotFound:
             # Withhold this frame. An already confirmed, recent HUD can recover
             # on the next matching frame without starting a new confirmation.

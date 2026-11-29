@@ -1048,10 +1048,9 @@ class SharedController(MenuAndSettingsMixin, MesoAndProbesMixin, JevMixin, track
     DISCOVERY_PERIOD = 1.0
 
     def scan_period(self):
-        """Look for the HUD every second until the start value is set, then use the normal pace."""
+        """Look for the HUD every second whenever it is not yet locked, then use the normal pace."""
         automatic = getattr(self.capture_clients, 'automatic', None)
-        if (self.auto_hud and self.running and self.session.first is None
-                and (automatic is None or automatic.hud is None)):
+        if self.auto_hud and self.running and (automatic is None or automatic.hud is None):
             return min(self.target_seconds, self.DISCOVERY_PERIOD)
         return self.target_seconds
 
