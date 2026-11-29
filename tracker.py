@@ -26,7 +26,7 @@ RESOURCES = Path(getattr(sys, '_MEIPASS', Path(__file__).resolve().parent))
 BASE = Path(os.environ.get('PLANET_EXP_DATA_DIR') or (
     Path.home()/'Library'/'Application Support'/'Maple Planet Helper Auto Trial'
     if sys.platform == 'darwin' else Path(__file__).resolve().parent))
-APP_VERSION = '1.4.44'
+APP_VERSION = '1.4.45'
 MAX_BOUNDARY_GAP = 10.0
 BURNING_MAX_LEVEL = 120  # Planet Up & Up grants one bonus level, capped at 120.
 REST_AFTER = 180.0  # EXP unchanged this long: rest counted from the last gain
@@ -495,14 +495,14 @@ class LineReader:
         matching = next(entry for entry in readings if entry[0] == value)
         return value, matching[1], matching[2]
 
-    def read(self, image, observed_at, force=False, *, level=None):
+    def read(self, image, observed_at, force=False, *, level=None, allow_fast=True):
         import numpy as np
         from PIL import Image, ImageOps
         key = (image.mode, image.size, image.tobytes(), level)
-        if not force and key == self.key and self.result is not None and observed_at-self.cached_at < 5:
+        if not force and allow_fast and key == self.key and self.result is not None and observed_at-self.cached_at < 5:
             self.last_readings = list(self.cached_readings)
             return (*self.result, True)
-        if self.native is not None:
+        if self.native is not None and allow_fast:
             value, score, raw, self.last_readings = self.native(image.convert('RGB'), EXP_TABLE.get(level))
             result = (value, score, raw)
             if value is None:
@@ -553,7 +553,7 @@ class LineReader:
             return (parse(raw, total), min(scores) if len(scores) else 0, raw)
 
         fast_readings = []
-        if self.fast is not None and total:
+        if allow_fast and self.fast is not None and total:
             first = run_variant(self.fast, rgb_image, scale=2, border=10)
             fast_readings.append(first)
             labelled = bool(re.match(r'^EXP[.:]?(?=\d)', re.sub(r'\s+', '', first[2]), re.IGNORECASE))
@@ -1313,7 +1313,28 @@ class MeasurementCore:
                                 variants=[]
                             else:
                                 level = image.info.get('detected_level', self.session.level)
-                                value,score,raw,reused=reader.read(image,observed,force=force,level=level)
+                                allow_fast = recent or (self.session.decrease_count == 0
+                                                        and self.session.small_decrease_count == 0)
+                                if allow_fast:
+                                    value,score,raw,reused=reader.read(image,observed,force=force,level=level)
+                                else:
+                                    try:
+                                        value,score,raw,reused=reader.read(image,observed,force=force,level=level,
+                                                                           allow_fast=False)
+                                    except TypeError:
+                                        value,score,raw,reused=reader.read(image,observed,force=force,level=level)
+                                prior = None if recent else self.session.last
+                                if (allow_fast and prior is not None and value is not None
+                                        and value[0] < prior[0]
+                                        and (getattr(reader, 'native', None) is not None
+                                             or getattr(reader, 'fast', None) is not None)):
+                                    # Fast mobile OCR can misread a bar-edge digit (e.g. 8 -> 3) as a tiny
+                                    # decrease; always verify apparent decreases with PP-OCRv6_rec_medium.
+                                    try:
+                                        value,score,raw,reused=reader.read(image,observed,force=True,level=level,
+                                                                           allow_fast=False)
+                                    except TypeError:
+                                        pass
                                 variants=list(reader.last_readings)
                             capture_context = (image.info.get('window_id'), image.info.get('content_points'),
                                                image.info.get('window_region'), image.info.get('detected_level'),

@@ -252,8 +252,8 @@ class HudLocator:
                         candidates.append(combined)
         found = []
         for x, y, right, bottom in sorted(candidates, key=lambda b: (-b[1], -(b[2]-b[0])))[:20]:
-            value, score, _, _ = tracker.LineReader(self.engine).read(
-                image.crop((x, y, right, bottom)), time.monotonic(), force=True, level=level)
+            value, score, _, _ = _read_exp_line(
+                self.engine, image.crop((x, y, right, bottom)), time.monotonic(), level)
             if value is None or not consistent_value(value, tracker.EXP_TABLE[level], level):
                 continue
             roi = None
@@ -279,8 +279,8 @@ class HudLocator:
                 if (px, py, px+pw, py+ph) == (x, y, right, bottom):
                     roi = candidate
                     break
-                checked = tracker.LineReader(self.engine).read(image.crop((px, py, px+pw, py+ph)),
-                                                               time.monotonic(), force=True, level=level)[0]
+                checked = _read_exp_line(self.engine, image.crop((px, py, px+pw, py+ph)),
+                                         time.monotonic(), level)[0]
                 if checked == value:
                     roi = candidate
                     break
@@ -288,6 +288,16 @@ class HudLocator:
                 continue
             found.append(Hud(level, value, roi, level_roi, image.info.get('window_id'), image.size, ui_kind))
         return found
+
+
+def _read_exp_line(engine, crop, stamp, level):
+    """Read an EXP crop preferring full medium OCR (falling back cleanly for test mocks)."""
+    import tracker
+    reader = tracker.LineReader(engine)
+    try:
+        return reader.read(crop, stamp, force=True, level=level, allow_fast=False)
+    except TypeError:
+        return reader.read(crop, stamp, force=True, level=level)
 
 
 def exp_image(full, hud):
@@ -343,6 +353,7 @@ class AutomaticCapture:
         except Exception:
             self.reset()
             raise
+        prev_hud = self.hud
         self.hud = None
         self.last_full = full
         try:
@@ -360,6 +371,24 @@ class AutomaticCapture:
             raise HudNotFound(f'레벨 {hud.level} · 경험치 위치 재확인 {self.gate.count}/3')
         if baseline_set and hud.level != expected_level:
             raise HudLevelChanged(expected_level, hud.level)
+        # Preserve a wider previously confirmed EXP crop on periodic rechecks when it still
+        # reads the exact same value cleanly, preventing bar-edge shrink glitches.
+        if (prev_hud is not None
+                and (prev_hud.window_id, prev_hud.size, prev_hud.level, prev_hud.ui_kind)
+                == (hud.window_id, hud.size, hud.level, hud.ui_kind)
+                and prev_hud.exp_roi['width'] > hud.exp_roi['width']
+                and overlap(prev_hud.exp_roi, hud.exp_roi) >= .65
+                and getattr(self.locator, 'engine', None) is not None):
+            from dataclasses import replace
+            from window_capture import pixel_rect
+            try:
+                px, py, pw, ph = pixel_rect(prev_hud.exp_roi, *full.size)
+                checked = _read_exp_line(self.locator.engine, full.crop((px, py, px+pw, py+ph)),
+                                         now, hud.level)[0]
+                if checked == hud.value:
+                    hud = replace(hud, exp_roi=prev_hud.exp_roi)
+            except (ValueError, RuntimeError):
+                pass
         self._prepare_tracking(full, hud)
         self.hud, self.next_check = hud, now+self.FULL_RECHECK_SECONDS
         self.verified_at = now
