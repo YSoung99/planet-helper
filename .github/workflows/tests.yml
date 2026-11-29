@@ -44,6 +44,33 @@ jobs:
           else
             python -m unittest discover -s tests -v
           fi
+      - name: Build and verify Rust NativeOcr
+        shell: bash
+        run: |
+          set -euo pipefail
+          uname -a
+          rustc --version
+          cargo --version
+          PYO3_PYTHON="$(which python)"
+          export PYO3_PYTHON
+          if [ "$RUNNER_OS" = macOS ]; then
+            export MACOSX_DEPLOYMENT_TARGET=14.0
+          fi
+          (cd native/ocr-rust && cargo test --locked --no-default-features && cargo build --release --locked)
+          if [ "$RUNNER_OS" = macOS ]; then
+            cp native/ocr-rust/target/release/lib_planet_ocr.dylib _planet_ocr.so
+          else
+            cp native/ocr-rust/target/release/lib_planet_ocr.so _planet_ocr.so
+          fi
+          chmod 755 _planet_ocr.so
+          file _planet_ocr.so
+          python -c "import native_ocr, tracker; eng = tracker.create_ocr_engine(); assert isinstance(eng, native_ocr.NativeOcr), type(eng); print('NativeOcr OK:', eng)"
+          if [ "$RUNNER_OS" = Linux ]; then
+            xvfb-run -a python -m unittest -v tests/test_v1447_engine_codex.py tests/test_v1448_macos_rust.py
+          else
+            python -m unittest -v tests/test_v1447_engine_codex.py tests/test_v1448_macos_rust.py
+          fi
+          rm -f _planet_ocr.so
       - name: Verify Linux installation and version switch
         if: runner.os == 'Linux'
         shell: bash

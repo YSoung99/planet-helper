@@ -9,8 +9,11 @@ data += [(str(source/'exp_table.json'), '.'), (str(source/'models'), 'models'), 
 # Game screenshots used by self-checks are kept out of the public repository;
 # bundle them only when they exist on this machine.
 data += [(str(path), 'verification') for path in sorted((source/'verification').glob('*.png'))]
-a = Analysis([str(source/'mac_app.py')], pathex=[str(source)], binaries=[(str(source/'native'/'KeyRepeatHelper'), 'native')], datas=data,
-             hiddenimports=collect_submodules('rapidocr') + ['AppKit', 'Foundation', 'Quartz', 'ScreenCaptureKit', 'mss.darwin'],
+binaries = [(str(source/'native'/'KeyRepeatHelper'), 'native')]
+if (source/'_planet_ocr.so').is_file():
+    binaries.append((str(source/'_planet_ocr.so'), '.'))
+a = Analysis([str(source/'mac_app.py')], pathex=[str(source)], binaries=binaries, datas=data,
+             hiddenimports=collect_submodules('rapidocr') + ['native_ocr', 'AppKit', 'Foundation', 'Quartz', 'ScreenCaptureKit', 'mss.darwin'],
              excludes=['tkinter', '_tkinter', 'diagnostics', 'pytest', 'matplotlib', 'torch', 'paddle', 'openvino', 'tensorflow', 'IPython'],
              noarchive=False)
 pyz = PYZ(a.pure)

@@ -205,13 +205,26 @@ fn enhance(image: &RgbImage, filter: Filter) -> RgbImage {
     })
 }
 
+fn effective_scale(height: u32, scale: u32) -> u32 {
+    // Cap upscaling on high-DPI / Retina macOS crops (already 2x taller) so we do not
+    // inflate 54px crops to 216px before the 48px-tall recognizer immediately shrinks them.
+    let target_h = if scale >= 4 { 120.0 } else { 80.0 };
+    ((target_h / f64::from(height.max(1))).round() as u32).clamp(1, scale)
+}
+
 fn prepare(image: &RgbImage, filter: Filter, scale: u32) -> RgbImage {
-    let enlarged = imageops::resize(
-        &enhance(image, filter),
-        image.width() * scale,
-        image.height() * scale,
-        imageops::FilterType::CatmullRom,
-    );
+    let eff = effective_scale(image.height(), scale);
+    let enhanced = enhance(image, filter);
+    let enlarged = if eff > 1 {
+        imageops::resize(
+            &enhanced,
+            image.width() * eff,
+            image.height() * eff,
+            imageops::FilterType::CatmullRom,
+        )
+    } else {
+        enhanced
+    };
     let margin = scale * 5;
     let mut padded = RgbImage::new(
         enlarged.width() + 2 * margin,
@@ -740,6 +753,19 @@ mod tests {
         ];
         assert!(digit_consensus(&weak_reads(&dropped, 0.93), 34_873_700).is_none());
         assert_eq!(digit_value("EXP 107541.94%1", 29_715_818), None);
+    }
+
+    #[test]
+    fn retina_scale_cap_preserves_1x_and_caps_2x_heights() {
+        assert_eq!(effective_scale(27, 4), 4);
+        assert_eq!(effective_scale(27, 2), 2);
+        assert_eq!(effective_scale(54, 4), 2);
+        assert_eq!(effective_scale(54, 2), 1);
+        assert_eq!(effective_scale(110, 4), 1);
+        assert_eq!(effective_scale(110, 2), 1);
+        let retina = RgbImage::from_fn(360, 54, |_, _| Rgb([10, 20, 30]));
+        let prepared = prepare(&retina, Filter::Color, 4);
+        assert_eq!((prepared.width(), prepared.height()), (360 * 2 + 40, 54 * 2 + 40));
     }
 
     #[test]

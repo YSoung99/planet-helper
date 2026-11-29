@@ -1,4 +1,4 @@
-"""Python adapter for the optional Linux Rust recognizer."""
+"""Python adapter for the optional cross-platform Rust recognizer (Linux & macOS)."""
 from importlib.util import find_spec, module_from_spec, spec_from_file_location
 import os
 from pathlib import Path
@@ -8,7 +8,7 @@ from types import SimpleNamespace
 
 
 def _extension_candidates(resources):
-    """Search the current release, the persistent install root, and data dir."""
+    """Search the release folder, persistent install root, data dir, and PyInstaller bundle dirs."""
     roots = [Path(resources)]
     install_root = os.environ.get('PLANET_HELPER_INSTALL_ROOT')
     if install_root:
@@ -16,6 +16,9 @@ def _extension_candidates(resources):
     data_dir = os.environ.get('PLANET_EXP_DATA_DIR')
     if data_dir:
         roots.append(Path(data_dir))
+    if getattr(sys, 'frozen', False):
+        exe_dir = Path(sys.executable).resolve().parent
+        roots.extend((exe_dir, exe_dir.parent / 'Frameworks'))
     seen = set()
     for root in roots:
         resolved = root.resolve() if root.exists() else root
@@ -64,18 +67,54 @@ def _find_model(resources, filename):
     return candidates[0]
 
 
-def open_recognizer(resources):
-    Recognizer = _load_recognizer_class(resources)
+def _runtime_library_patterns(platform=None):
+    target = sys.platform if platform is None else platform
+    if target == 'darwin':
+        # Never pick libonnxruntime_providers_*.dylib when loading the C API runtime.
+        return ('libonnxruntime.[0-9]*.dylib', 'libonnxruntime.dylib')
+    if target.startswith('linux'):
+        return ('libonnxruntime.so*',)
+    return ('libonnxruntime.so*', 'libonnxruntime.[0-9]*.dylib', 'libonnxruntime.dylib')
 
+
+def _find_onnxruntime_library(resources, platform=None):
     runtime = find_spec('onnxruntime')
+    dirs = []
+    if runtime is not None and runtime.origin is not None:
+        dirs.append(Path(runtime.origin).parent / 'capi')
+    base = Path(resources)
+    dirs.extend((base / 'onnxruntime' / 'capi', base))
+    if getattr(sys, 'frozen', False):
+        exe_dir = Path(sys.executable).resolve().parent
+        frameworks = exe_dir.parent / 'Frameworks'
+        dirs.extend((
+            exe_dir,
+            exe_dir / 'onnxruntime' / 'capi',
+            frameworks,
+            frameworks / 'onnxruntime' / 'capi',
+        ))
+    patterns = _runtime_library_patterns(platform)
+    seen = set()
+    for folder in dirs:
+        resolved = folder.resolve() if folder.exists() else folder
+        if resolved in seen or not folder.is_dir():
+            continue
+        seen.add(resolved)
+        for pattern in patterns:
+            matches = sorted(p for p in folder.glob(pattern) if p.is_file())
+            if matches:
+                return matches[0]
     if runtime is None or runtime.origin is None:
         raise ImportError('ONNX Runtime is unavailable')
-    libraries = sorted((Path(runtime.origin).parent / 'capi').glob('libonnxruntime.so*'))
-    if not libraries:
-        raise ImportError('ONNX Runtime shared library is unavailable')
+    raise ImportError('ONNX Runtime shared library is unavailable')
+
+
+def open_recognizer(resources):
+    Recognizer = _load_recognizer_class(resources)
+    library = _find_onnxruntime_library(resources)
     medium = _find_model(resources, 'PP-OCRv6_rec_medium.onnx')
     fast = _find_model(resources, 'en_PP-OCRv4_rec_mobile.onnx')
-    return NativeOcr(Recognizer(str(libraries[0]), str(medium),
+    return NativeOcr(Recognizer(str(library), str(medium),
                                 str(fast) if fast.is_file() else None))
 
 
