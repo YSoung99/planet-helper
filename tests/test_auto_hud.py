@@ -119,6 +119,44 @@ class LevelReadingTests(unittest.TestCase):
                 with self.assertRaises(HudNotFound):
                     locator.read_level(image)
 
+    def test_new_level_168_thin_stroke_regression_with_bundled_ocr(self):
+        locator = HudLocator(tracker.create_ocr_engine(prefer_native=False))
+        fixture = Path(__file__).with_name('fixtures') / 'new-lv168-1756x988.png'
+        with Image.open(fixture) as image:
+            found = locator.locate(image)
+            self.assertEqual((found.ui_kind, found.level, found.value), ('new', 168, (196833287, 51.16)))
+
+            covered = image.copy()
+            covered.paste(0, (0, 938, 125, 976))
+            with self.assertRaises(HudNotFound):
+                locator.locate(covered)
+
+    def test_new_level_fallback_requires_unanimous_high_confidence_agreement(self):
+        image = Image.new('RGB', (1756, 988))
+        locator = HudLocator(Mock())
+        with patch('auto_hud.color_groups', side_effect=lambda im, kind:
+                   [(64, 945, 115, 964)] if kind == 'yellow' else []):
+            for primary, label, masked, scaled, expected in [
+                ([('LV.168', .998), ('168', .9999), ('158', .8751)],
+                 ('LV. 168', .96), ('168', .99), ('168', 1.0), 168),
+                ([('LV.168', .998), ('168', .9999), ('158', .8751)],
+                 ('LV. 168', .96), ('168', .99), ('158', 1.0), None),
+                ([('LV.168', .998), ('168', .9999), ('158', .8751)],
+                 ('LV. 168', .89), ('168', .99), ('168', 1.0), None),
+                ([('LV.168', .998), ('168', .9999), ('158', .8751)],
+                 ('168', .99), ('168', .99), ('168', 1.0), None),
+                ([('LV.168', .998), ('168', .9999), ('158', .907)],
+                 ('LV. 168', .96), ('168', .99), ('168', 1.0), 168),
+            ]:
+                with self.subTest(primary=primary, label=label, masked=masked, scaled=scaled):
+                    with patch('auto_hud.recognize', side_effect=primary+[label, masked, scaled]):
+                        if expected is not None:
+                            level, _, ui_kind = locator.read_level(image)
+                            self.assertEqual((level, ui_kind), (expected, 'new'))
+                        else:
+                            with self.assertRaises(HudNotFound):
+                                locator.read_level(image)
+
 
 class CaptureTests(unittest.TestCase):
     def setUp(self):

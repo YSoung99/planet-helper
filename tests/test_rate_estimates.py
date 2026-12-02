@@ -59,7 +59,7 @@ class RateTests(unittest.TestCase):
             self.assertAlmostEqual(actual['recent'],expected['recent'],delta=.1)
             self.assertEqual(restored.stats(1000)[0],s.stats(704)[0])
 
-    def test_gap_excludes_both_sides_and_history_replays_the_same_rate(self):
+    def test_gap_does_not_subtract_time_or_exp_and_history_replays_the_same_rate(self):
         import record_history
         s = self.session()
         exp = s.last[0]+100
@@ -67,14 +67,12 @@ class RateTests(unittest.TestCase):
         for stamp in range(3, 73):
             exp += 10
             s.accept((exp, 41.72), stamp)
-        before = s.rate_estimate(72)
         exp += 50000
         s.accept((exp, round(exp/s.total*100, 2)), 164)
         recovered = s.rate_estimate(164)
-        self.assertEqual(recovered['cumulative'], before['cumulative'])
         self.assertEqual(recovered['recent_status'], 'gap')
-        self.assertEqual(s.gap_seconds(164), 92)
-        self.assertEqual(s.gap_gain, 50000)
+        self.assertEqual(s.gap_seconds(164), 0)
+        self.assertEqual(s.gap_gain, 0)
         self.assertEqual(s.idle(164), 0)
         self.assertEqual(s.stats(164)[0], 50800)
         for stamp in range(165, 225):
@@ -82,8 +80,8 @@ class RateTests(unittest.TestCase):
             s.accept((exp, round(exp/s.total*100, 2)), stamp)
         s.finish(270, '사용자 정지')
         rate = s.rate_estimate(270)
-        self.assertEqual(rate['rate_gain'], 1400)
-        self.assertEqual(rate['duration'], 131)
+        self.assertEqual(rate['rate_gain'], 51400)
+        self.assertEqual(rate['duration'], 223)
         self.assertEqual(s.active_elapsed(270)+s.idle(270)+s.gap_seconds(270), s.elapsed(270))
         with tempfile.TemporaryDirectory() as folder, patch.object(tracker, 'BASE', Path(folder)):
             app = tracker.App.__new__(tracker.App); app.session = s
@@ -92,10 +90,10 @@ class RateTests(unittest.TestCase):
             row = record_history.summarize(path)
             self.assertEqual(row['per_minute'], rate['cumulative'])
             self.assertEqual(row['gained'], 51400)
-            self.assertEqual(row['gap'], 138)
-            self.assertEqual(row['gap_gain'], 50000)
+            self.assertEqual(row['gap'], 0)
+            self.assertEqual(row['gap_gain'], 0)
 
-    def test_gap_restarts_rest_grace_and_exactly_ten_seconds_is_continuous(self):
+    def test_ten_second_interval_keeps_plain_timer_with_zero_gap_or_idle(self):
         s = self.session()
         exp = s.last[0]+100
         s.accept((exp, 41.72), 2)
@@ -105,11 +103,12 @@ class RateTests(unittest.TestCase):
         s.accept((exp, 41.72), 52.001)
         for stamp in (62.001, 72.001, 82.001, 92.001):
             s.accept((exp, 41.72), stamp)
-        self.assertEqual(s.gap_seconds(92.001), 10.001)
+        self.assertEqual(s.gap_seconds(92.001), 0)
         self.assertEqual(s.idle(92.001), 0)
         self.assertFalse(s.resting(92.001))
+        self.assertEqual(s.active_elapsed(92.001), s.elapsed(92.001))
 
-    def test_short_resume_boundary_is_excluded_after_save_and_reload(self):
+    def test_short_resume_boundary_preserves_rate_after_save_and_reload(self):
         s = self.session()
         exp = s.last[0]+100
         for stamp in range(2, 63):
@@ -117,13 +116,13 @@ class RateTests(unittest.TestCase):
         s.resume_boundary_pending = True
         s.accept((exp+500, 41.72), 66)
         self.assertEqual(s.rows[-1][-1], 'hunting_resume')
-        self.assertEqual(s.gap_seconds(66), 4)
-        self.assertEqual(s.gap_gain, 438)
+        self.assertEqual(s.gap_seconds(66), 0)
+        self.assertEqual(s.gap_gain, 0)
         with tempfile.TemporaryDirectory() as folder, patch.object(tracker, 'BASE', Path(folder)):
             app = tracker.App.__new__(tracker.App); app.session = s
             s.finish(66, '사용자 정지'); app.save_observation()
             path = Path(folder)/'records'/(s.session_id+'.csv')
             restored = tracker.load_saved_session(path, s.level, 1000)
-            self.assertEqual(restored.gap_gain, 438)
-            self.assertEqual(restored.gap_seconds(1000), 4)
+            self.assertEqual(restored.gap_gain, 0)
+            self.assertEqual(restored.gap_seconds(1000), 0)
             self.assertEqual(restored.rate_estimate(1000)['cumulative'], s.rate_estimate(66)['cumulative'])

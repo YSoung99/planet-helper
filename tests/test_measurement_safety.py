@@ -124,7 +124,7 @@ class MeasurementSafetyTests(unittest.TestCase):
             self.assertEqual(restored.elapsed(2000), 30)
             self.assertEqual(restored.stats(2000)[0], 200)
             self.assertIsNone(restored.rate_estimate(2000)['cumulative'])
-            self.assertEqual(restored.gap_seconds(2000), 20)
+            self.assertEqual(restored.gap_seconds(2000), 0)
             self.assertEqual(restored.rate_estimate(2000)['duration'], 12)
             self.assertEqual(restored.stop_reason, '사용자 정지')
             self.assertTrue(restored.restored)
@@ -173,7 +173,7 @@ class MeasurementSafetyTests(unittest.TestCase):
             self.assertEqual(restored.minute_result()['index'], 1)
             self.assertIsNone(restored.valid_minute['one'])
             self.assertIsNone(restored.valid_minute['six'])
-            self.assertEqual(restored.gap_seconds(1000), 60)
+            self.assertEqual(restored.gap_seconds(1000), 0)
 
     def test_failed_csv_append_is_repaired_without_dropping_or_duplicating_rows(self):
         with tempfile.TemporaryDirectory() as folder, patch.object(tracker, 'BASE', Path(folder)):

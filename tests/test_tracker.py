@@ -192,7 +192,7 @@ class AccountingTests(unittest.TestCase):
             self.assertEqual(restored.stats(2000)[0],20)
             self.assertEqual(restored.elapsed(2000),60)
             self.assertIsNone(restored.minute_result()['one'])
-            self.assertEqual(restored.gap_gain,10)
+            self.assertEqual(restored.gap_gain,0)
             self.assertEqual(restored.last,(172680152,42.55))
 
     def test_minute_snapshot_is_retained_during_missing_readings(self):

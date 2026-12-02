@@ -26,7 +26,7 @@ RESOURCES = Path(getattr(sys, '_MEIPASS', Path(__file__).resolve().parent))
 BASE = Path(os.environ.get('PLANET_EXP_DATA_DIR') or (
     Path.home()/'Library'/'Application Support'/'Maple Planet Helper Auto Trial'
     if sys.platform == 'darwin' else Path(__file__).resolve().parent))
-APP_VERSION = '1.4.51'
+APP_VERSION = '1.4.52'
 MAX_BOUNDARY_GAP = 10.0
 BURNING_MAX_LEVEL = 120  # Planet Up & Up grants one bonus level, capped at 120.
 REST_AFTER = 180.0  # EXP unchanged this long: rest counted from the last gain
@@ -825,7 +825,7 @@ class Session:
         return '기준 확보 · 첫 경험치 증가 대기' if self.started is None else '측정 중 · 숫자/퍼센트 검증'
 
     def _account_observation(self, stamp, exp, boundary=False):
-        """Classify the interval before appending the new accepted observation."""
+        """Record each EXP gain along the continuous hunting timer."""
         if self.started is None:
             return
         if self.last_gain_at is None:
@@ -835,31 +835,26 @@ class Session:
             previous_stamp, previous_exp = self.samples[-1]
             span = round(stamp-previous_stamp, 3)
             if span > MAX_BOUNDARY_GAP or boundary:
-                self.idle_closed += rest_seconds(previous_stamp-self.last_gain_at)
-                self.gap_closed += span
-                self.gap_gain += max(0, exp-previous_exp)
                 self.last_gap = (previous_stamp, stamp)
                 self.last_gain_at = stamp
                 self._add_hunt_point(stamp, exp)
             elif exp > previous_exp:
-                self.idle_closed += rest_seconds(stamp-self.last_gain_at)
                 self.last_gain_at = stamp
                 self._add_hunt_point(stamp, exp)
 
     def _add_hunt_point(self, stamp, exp):
-        # EXP missed during observation gaps is left out, like the cumulative average.
-        hunted = max(0.0, stamp-self.started-self.gap_closed-self.idle_closed)
-        self.hunt_points.append((hunted, exp-self.first[0]-self.gap_gain))
+        hunted = max(0.0, stamp-self.started)
+        self.hunt_points.append((hunted, exp-self.first[0]))
         while len(self.hunt_points) > 2 and self.hunt_points[1][0] < hunted-HUNT_WINDOW_KEEP:
             self.hunt_points.pop(0)
 
     def hunt_gain(self, seconds, now):
-        """EXP gained over the last `seconds` of hunting time (rests skipped).
+        """EXP gained over the last `seconds` of elapsed hunting time.
 
         Returns (gain, covered seconds) or None before the first gain."""
         if self.started is None or not self.hunt_points:
             return None
-        hunted = self.active_elapsed(now)
+        hunted = self.elapsed(now)
         times = [point[0] for point in self.hunt_points]
         def gained_at(moment):
             return self.hunt_points[max(0, bisect.bisect_right(times, moment)-1)][1]
@@ -867,34 +862,23 @@ class Session:
         return max(0, gained_at(hunted)-gained_at(start)), hunted-start
 
     def gap_seconds(self, now):
-        if self.started is None or not self.samples:
-            return 0.0
-        end = self.ended if self.ended is not None else now
-        tail = max(0.0, end-self.samples[-1][0])
-        return self.gap_closed + (tail if round(tail, 3) > MAX_BOUNDARY_GAP else 0.0)
+        return 0.0
 
     def observation_end(self, now):
         end = self.ended if self.ended is not None else now
         return min(end, self.samples[-1][0]) if self.samples else end
 
     def idle_until(self, stamp):
-        """Breaks are inferred only through the last normal observation."""
-        if self.started is None or self.last_gain_at is None:
-            return 0.0
-        return self.idle_closed+rest_seconds(self.observation_end(stamp)-self.last_gain_at)
+        return 0.0
 
     def idle(self, now):
-        return self.idle_until(now)
+        return 0.0
 
     def resting(self, now):
-        return (self.ended is None and self.last_gain_at is not None and self.samples
-                and now-self.samples[-1][0] <= MAX_BOUNDARY_GAP
-                and self.samples[-1][0]-self.last_gain_at >= REST_AFTER)
+        return False
 
     def active_elapsed(self, now):
-        if self.started is None:
-            return 0.0
-        return max(0.0, self.observation_end(now)-self.started-self.gap_closed-self.idle(now))
+        return float(self.elapsed(now))
 
     def level_up(self, new_level, *, burning=False):
         """Continue across a level-up by moving history into the new level's EXP scale.
@@ -967,10 +951,8 @@ class Session:
 
     def rate_estimate(self, now, window=180):
         from rates import estimate
-        # Rates are measured to the last observation; count breaks only up to it.
-        idle = self.idle_until(self.samples[-1][0]) if self.samples else 0.0
-        return estimate(self.samples, self.rate_anchor, now, self.ended, window, idle=idle,
-                        gap_seconds=self.gap_closed, gap_gain=self.gap_gain, last_gap=self.last_gap)
+        return estimate(self.samples, self.rate_anchor, now, self.ended, window,
+                        idle=0.0, gap_seconds=0.0, gap_gain=0, last_gap=None)
 
     def _advance_minute_snapshots(self):
         if self.started is None: return
@@ -1351,6 +1333,7 @@ class MeasurementCore:
                             if blank or orange>.02:
                                 value,score,raw,reused = None,0,'화면/설명창 가림 · 판독 보류',False
                                 variants=[]
+                                medium_checked = False
                             else:
                                 level = image.info.get('detected_level', self.session.level)
                                 allow_fast = recent or (self.session.first is not None
@@ -1379,6 +1362,7 @@ class MeasurementCore:
                                     except TypeError:
                                         pass
                                 variants=list(reader.last_readings)
+                                medium_checked = (not allow_fast) or decrease_rechecked
                             capture_context = (image.info.get('window_id'), image.info.get('content_points'),
                                                image.info.get('window_region'), image.info.get('detected_level'),
                                                image.info.get('ui_kind'), image.info.get('capture_backend'), image.size)
@@ -1386,7 +1370,7 @@ class MeasurementCore:
                                         capture_context=capture_context,
                                         rejection_reason='blank' if blank else 'covered' if orange>.02 else None,
                                         observed_at=observed,covered=bool(orange>.02),variants=variants,
-                                        medium_checked=(not allow_fast) or decrease_rechecked,
+                                        medium_checked=medium_checked,
                                         capture_started=capture_started,capture_finished=capture_finished,
                                         capture_wall=capture_wall)
                         force = not recent and (self.session.first is None or self.session.pending_jump is not None

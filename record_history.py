@@ -15,7 +15,7 @@ BLOCKED_ACK_FILE = 'blocked-ack.json'
 JUMP_REASON = '캐릭터 전환 의심 · 레벨 점프 초과'
 INHERIT_TOLERANCE = .05   # EXP continuity window (share of the level's requirement)
 CACHE_FILE = '.summary-cache.json'
-CACHE_VERSION = 5
+CACHE_VERSION = 6
 _cache_lock = threading.Lock()
 _memory_cache = {}
 
@@ -556,7 +556,7 @@ def period_text(rows, now=None):
         summary = period_summary(rows, since)
         if not summary['count']:
             lines.append(f'{title} · 사냥 기록 없음'); continue
-        lines.append(f"{title} · {summary['count']}회 · 순수 사냥 {clock(summary['active'])} · "
+        lines.append(f"{title} · {summary['count']}회 · 사냥 시간 {clock(summary['active'])} · "
                      f"획득 {summary['gained']:,} EXP")
         details = []
         if summary['per_minute'] is not None: details.append(f"분당 평균 {summary['per_minute']:,.0f}")
@@ -722,7 +722,7 @@ def build_chart(rows, mode='exp'):
                     f"메소 {row['meso']:+,} · 시간당 {hourly:+,.0f} · 구간 {clock(sec)}", self)
             else:
                 QToolTip.showText(event.globalPosition().toPoint(),
-                    f"{when} · Lv.{row['level']}{memo}\n분당 {row['per_minute']:,.0f} · 순수 사냥 {clock(row['active'])}", self)
+                    f"{when} · Lv.{row['level']}{memo}\n분당 {row['per_minute']:,.0f} · 사냥 시간 {clock(row['active'])}", self)
 
     if mode == 'meso':
         meso_rows = [r for r in rows if r.get('meso') is not None and (r.get('meso_seconds') or r.get('active', 0)) > 0]
@@ -796,7 +796,7 @@ def stat_card(title):
     heading = QLabel(); heading.setObjectName('cardTitle'); layout.addWidget(heading)
     grid = QGridLayout(); grid.setHorizontalSpacing(18); grid.setVerticalSpacing(0)
     values = []
-    for column, name in enumerate(('획득 EXP', '분당 평균', '메소', '순수 사냥', '레벨업')):
+    for column, name in enumerate(('획득 EXP', '분당 평균', '메소', '사냥 시간', '레벨업')):
         value = QLabel(); value.setObjectName('statMain' if column == 0 else 'stat')
         if column == 2:
             value.setStyleSheet('color:#fde68a; font-size:16px; font-weight:600;')
@@ -852,7 +852,7 @@ def ranking_table(first_header):
             painter.restore()
 
     table = QTableWidget(0, 5)
-    table.setHorizontalHeaderLabels(['#', first_header, '분당 평균', '순수 사냥', '횟수'])
+    table.setHorizontalHeaderLabels(['#', first_header, '분당 평균', '사냥 시간', '횟수'])
     table.verticalHeader().setVisible(False)
     table.setAlternatingRowColors(True); table.setShowGrid(False)
     table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
@@ -882,7 +882,7 @@ def spot_ranking_table():
             painter.restore()
 
     table = QTableWidget(0, 6)
-    table.setHorizontalHeaderLabels(['#', '사냥터', '분당 EXP', '시간당 메소', '순수 사냥', '횟수'])
+    table.setHorizontalHeaderLabels(['#', '사냥터', '분당 EXP', '시간당 메소', '사냥 시간', '횟수'])
     table.verticalHeader().setVisible(False)
     table.setAlternatingRowColors(True); table.setShowGrid(False)
     table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
@@ -968,8 +968,10 @@ def row_details(row, buff_times):
     """Tooltip with the columns the table no longer shows."""
     from qt_controller import short_exp
     rate = row['per_minute']
-    lines = [f"휴식 {clock(row['idle']) if row['idle'] else '없음'} · 인식 공백 {clock(row['gap']) if row['gap'] else '없음'}"]
-    if row['gap']:
+    lines = [f"사냥 시간 {clock(row['active'])}"]
+    if row.get('idle') or row.get('gap'):
+        lines.append(f"휴식 {clock(row['idle']) if row.get('idle') else '없음'} · 인식 공백 {clock(row['gap']) if row.get('gap') else '없음'}")
+    if row.get('gap'):
         observed = row['active']+row['idle']
         lines.append(f"관측률 {observed/(observed+row['gap'])*100:.0f}% · 공백 사이 증가분 {row['gap_gain']:,.0f} EXP"
                      ' (총 획득에 포함, 효율에서 제외)')
@@ -1119,7 +1121,7 @@ def show_session_detail(parent, row, *, base=None, on_meso_changed=None):
     layout.addWidget(chart, 1)
 
     def refresh_header():
-        exp_line = f"순수 사냥 {clock(row['active'])} · 획득 {short_exp(row['gained'])} EXP"
+        exp_line = f"사냥 시간 {clock(row['active'])} · 획득 {short_exp(row['gained'])} EXP"
         if row.get('per_minute'):
             exp_line += f" (분당 {row['per_minute']:,.0f})"
         if balance is not None and balance.hunted() is not None:
@@ -1242,13 +1244,14 @@ def build_dialog(controller):
     chart_bar.addWidget(chart_exp_btn); chart_bar.addWidget(chart_meso_btn); chart_bar.addStretch()
     records_layout.addLayout(chart_bar)
     chart_layout = QVBoxLayout(); records_layout.addLayout(chart_layout)
-    headers = ['날짜', '캐릭터', 'Lv', '순수 사냥', '획득', '분당', '관측 중 사냥', '메소', '사냥터 메모']
+    headers = ['날짜', '캐릭터', 'Lv', '사냥 시간', '획득', '분당', '관측 중 사냥', '메소', '사냥터 메모']
     memo_column = len(headers)-1
     character_column = 1
     rate_column, ratio_column = 5, 6
     editable_columns = (character_column, memo_column)
     table = QTableWidget(0, len(headers)); table.setObjectName('records')
     table.setHorizontalHeaderLabels(headers)
+    table.setColumnHidden(ratio_column, True)
     table.verticalHeader().setVisible(False)
     table.setAlternatingRowColors(True); table.setShowGrid(False)
     table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
@@ -1259,7 +1262,7 @@ def build_dialog(controller):
     records_layout.addWidget(table, 1)
     empty = QLabel('표시할 사냥 기록이 아직 없어요.'); empty.setObjectName('hint')
     records_layout.addWidget(empty)
-    hint = QLabel('ⓘ 줄에 마우스를 올리면 휴식 · 인식 공백 · 시간당 · 효율 변화 · 경험치 버프가 보여요. '
+    hint = QLabel('ⓘ 줄에 마우스를 올리면 사냥 시간 · 시간당 · 효율 변화 · 경험치 버프가 보여요. '
                   '캐릭터와 사냥터 메모는 두 번 눌러 고치고, 다른 칸을 두 번 누르거나 오른쪽 클릭하면 세션 상세·큰 메소 변동 분류를 열 수 있어요.')
     hint.setObjectName('hint'); hint.setWordWrap(True); records_layout.addWidget(hint)
     tabs.addTab(records_page, '기록')

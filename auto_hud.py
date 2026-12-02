@@ -93,12 +93,10 @@ def recognize(engine, image, scale=3):
     return ''.join(texts).strip(), min(scores) if len(scores) else 0
 
 
-def classic_level_fallback(engine, anchor, digits):
-    """Retry low-confidence classic HUD digits with the orange plates removed."""
-    anchor_pixels = np.asarray(anchor).min(axis=2)
-    digit_pixels = np.asarray(digits).min(axis=2)
-    label, label_score = recognize(engine, Image.fromarray((anchor_pixels > 185).astype('uint8')*255))
-    masked, masked_score = recognize(engine, Image.fromarray((digit_pixels > 210).astype('uint8')*255))
+def _retry_level_ocr(engine, masked_anchor, masked_digits, digits):
+    """Require unanimous high-confidence LV anchor, masked digits, and 4x scaled digits."""
+    label, label_score = recognize(engine, masked_anchor)
+    masked, masked_score = recognize(engine, masked_digits)
     scaled, scaled_score = recognize(engine, digits, scale=4)
     match = re.fullmatch(r'\s*L\s*V[.:\s]+([1-9](?:\s*\d){0,2})\s*', label, re.I)
     if match and min(label_score, masked_score, scaled_score) >= .90:
@@ -106,6 +104,31 @@ def classic_level_fallback(engine, anchor, digits):
         if level == ''.join(masked.split()) == ''.join(scaled.split()):
             return int(level)
     return None
+
+
+def classic_level_fallback(engine, anchor, digits):
+    """Retry low-confidence classic HUD digits with the orange plates removed."""
+    anchor_pixels = np.asarray(anchor).min(axis=2)
+    digit_pixels = np.asarray(digits).min(axis=2)
+    return _retry_level_ocr(
+        engine,
+        Image.fromarray((anchor_pixels > 185).astype('uint8')*255),
+        Image.fromarray((digit_pixels > 210).astype('uint8')*255),
+        digits,
+    )
+
+
+def yellow_glyphs(image):
+    """Isolate yellow new-UI level glyphs while preserving antialiased edges."""
+    a = np.asarray(image.convert('RGB'), dtype=np.int16)
+    rg = np.minimum(a[:, :, 0], a[:, :, 1])
+    keep = (a[:, :, 2] < 110) & ((rg - a[:, :, 2]) > 40)
+    return Image.fromarray(np.where(keep, rg, 0).astype('uint8'))
+
+
+def new_level_fallback(engine, anchor, digits):
+    """Retry new-UI yellow HUD digits when hard binarization clips antialiased strokes."""
+    return _retry_level_ocr(engine, yellow_glyphs(anchor), yellow_glyphs(digits), digits)
 
 
 def color_groups(image, kind):
@@ -181,8 +204,9 @@ class HudLocator:
                 if (anchor_score >= .90 and anchored_level and len(votes) == 1
                         and all(raw == anchored_level for raw, _ in readings)):
                     votes[int(anchored_level)] += 1
-                if (not votes or votes.most_common(1)[0][1] < 2) and kind == 'orange':
-                    level = classic_level_fallback(self.engine, anchor, digits)
+                if not votes or votes.most_common(1)[0][1] < 2:
+                    level = (classic_level_fallback if kind == 'orange' else new_level_fallback)(
+                        self.engine, anchor, digits)
                     if level in tracker.EXP_TABLE:
                         votes[level] = 2
                 if votes and votes.most_common(1)[0][1] >= 2:

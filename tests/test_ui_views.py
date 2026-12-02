@@ -511,8 +511,8 @@ class ViewTests(unittest.TestCase):
         with patch('time.monotonic', return_value=167):
             c.poll()
         self.assertIn('갱신', c.footer.text())
-        self.assertEqual(c.session.gap_closed, 66)
-        self.assertEqual(c.session.gap_gain, 300)
+        self.assertEqual(c.session.gap_closed, 0)
+        self.assertEqual(c.session.gap_gain, 0)
         self.assertIn('172,680,532', c.current_label.text())
 
     def test_both_views_show_the_same_time_and_six_minute_statistics(self):
@@ -662,3 +662,21 @@ class ViewTests(unittest.TestCase):
             c.set_recent_recording(False)
         self.assertFalse(c.auto_measure)
         self.assertFalse(tracker.load_settings(tracker.BASE/'settings.json')[0]['auto_measure'])
+
+    def test_timer_shows_plain_hunting_time_and_ticks_during_capture_delay(self):
+        c = self.c
+        self.assertEqual(c.timer_label.accessibleName(), '사냥 시간')
+        self.assertEqual(c.compact_time.accessibleName(), '사냥 시간')
+        s = c.session
+        s.accept((172680132, 42.55), 100)
+        s.accept((172680132, 42.55), 101)
+        s.accept((172680232, 42.55), 102)
+        with patch('time.monotonic', return_value=117):
+            c.poll()
+        self.assertEqual(c.timer_label.text(), '00:00:15')
+        self.assertEqual(c.compact_time.text(), '00:00:15')
+        self.assertEqual(c.time_info.text(), '')
+        with patch('time.monotonic', return_value=118):
+            c.poll()
+        self.assertEqual(c.timer_label.text(), '00:00:16')
+        self.assertEqual(c.compact_time.text(), '00:00:16')

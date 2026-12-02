@@ -115,6 +115,39 @@ class FastTierDecreaseGuardTests(unittest.TestCase):
         rechecked = cap.read(1, 162, True, False)
         self.assertEqual(rechecked.info['window_region'], wide_roi)
 
+    def test_worker_blank_and_covered_frames_do_not_raise_unbound_allow_fast(self):
+        class Stop:
+            done = False
+            waits = 0
+            def is_set(self): return self.done
+            def wait(self, delay):
+                self.waits += 1
+                if delay == .15 and self.waits <= 2:
+                    return False
+                self.done = True
+                return True
+
+        for kind, image in [
+            ('blank', Image.new('RGB', (180, 27), (0, 0, 0))),
+            ('covered', Image.new('RGB', (180, 27), (220, 120, 20))),
+        ]:
+            with self.subTest(kind=kind):
+                session = tracker.Session(level=168)
+                fake = SimpleNamespace(
+                    running=True, generation=1, region={'left': 0, 'top': 0, 'width': 180, 'height': 27},
+                    engine=Mock(), stop=Stop(), events=queue.Queue(),
+                    scan_seconds=0, target_seconds=1, session=session,
+                )
+                process = SimpleNamespace(nice=lambda value: None, cpu_times=lambda: (0, 0))
+                with tempfile.TemporaryDirectory() as tmp, patch.object(tracker, 'BASE', Path(tmp)), \
+                        patch('psutil.Process', return_value=process), patch('psutil.cpu_percent', return_value=0), \
+                        patch.object(tracker, 'capture_image', return_value=image):
+                    tracker.App.worker(fake)
+                    event = fake.events.get_nowait()
+                self.assertIsNone(event[1])
+                self.assertEqual(event[2], '화면/설명창 가림 · 판독 보류')
+                self.assertIsNone(event[4])
+
 
 if __name__ == '__main__':
     unittest.main()
