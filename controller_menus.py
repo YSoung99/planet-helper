@@ -33,7 +33,12 @@ class MenuAndSettingsMixin:
     def repeat_settings(self):
         dialog = QDialog(self.window)
         dialog.setWindowTitle('연타 설정과 권한')
-        dialog.setStyleSheet('QDialog { background: #151b24; } QComboBox { background: #25303d; padding: 4px; }')
+        dialog.setStyleSheet(
+            'QDialog { background: #151b24; } QLabel { color: #d5dee8; }'
+            ' QComboBox { background: #25303d; color: #e8f0f6; padding: 4px; }'
+            ' QSpinBox { background: #25303d; color: #e8f0f6; }'
+            ' QPushButton { background: #25303d; color: #e8f0f6; border: 1px solid #35465b;'
+            ' border-radius: 6px; padding: 5px 12px; }')
         layout = QVBoxLayout(dialog)
         layout.addWidget(QLabel('키를 누르는 동안 게임 창에서만 반복해요.'))
         layout.addWidget(QLabel('설정을 저장하면 연타가 꺼져요.'))
@@ -429,7 +434,11 @@ class MenuAndSettingsMixin:
             return
         dialog = QDialog(self.window)
         dialog.setWindowTitle('등록된 포션 슬롯 관리')
-        dialog.setStyleSheet('QDialog { background:#151b24; color:#e8f0f6; } QLabel { color:#d5dee8; }')
+        dialog.setStyleSheet(
+            'QDialog { background:#151b24; color:#e8f0f6; } QLabel { color:#d5dee8; }'
+            ' QSpinBox { background:#25303d; color:#e8f0f6; }'
+            ' QPushButton { background:#25303d; color:#e8f0f6; border:1px solid #35465b;'
+            ' border-radius:6px; padding:5px 12px; }')
         layout = QVBoxLayout(dialog)
         layout.addWidget(QLabel('단축키 포션 슬롯의 개당 가격을 수정하거나 삭제할 수 있어요.'))
         rows_box = QVBoxLayout()

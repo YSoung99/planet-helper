@@ -72,6 +72,8 @@ def build(c, config, application, level_value, repeat_bridge=KeyRepeatBridge):
     c.rate_inputs_key = None
     c.window.setWindowTitle(c.APP_TITLE)
     c.window.setObjectName('panel')
+    # Children must be polished with the theme fonts before resize() measures them.
+    c.window.setStyleSheet(build_stylesheet(c.resolved_theme, compact=c.compact))
     c.window.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
     c.window.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, c.always_on_top)
 
