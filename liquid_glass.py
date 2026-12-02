@@ -120,6 +120,9 @@ DARK_TOKENS = {
     'menu_selected_fg': '#ffffff',
     'menu_disabled': 'rgba(226,234,244,110)',
     'menu_sep': 'rgba(255,255,255,28)',
+    'dialog_bg': '#161c26',
+    'field_bg': '#25303d',
+    'field_border': '#35465b',
 }
 
 LIGHT_TOKENS = {
@@ -208,6 +211,9 @@ LIGHT_TOKENS = {
     'menu_selected_fg': '#064e3b',
     'menu_disabled': 'rgba(51,65,85,115)',
     'menu_sep': 'rgba(15,23,42,24)',
+    'dialog_bg': '#f6f9fe',
+    'field_bg': '#ffffff',
+    'field_border': '#c5cfdb',
 }
 
 
@@ -678,4 +684,13 @@ def build_stylesheet(theme, *, compact=False):
         QMenu::item:selected {{ background: {t['menu_selected_bg']}; color: {t['menu_selected_fg']}; }}
         QMenu::item:disabled {{ color: {t['menu_disabled']}; }}
         QMenu::separator {{ height: 1px; background: {t['menu_sep']}; margin: 4px 8px; }}
+
+        QDialog {{ background: {t['dialog_bg']}; }}
+        QLineEdit, QComboBox, QComboBox QAbstractItemView {{
+            background: {t['field_bg']};
+            color: {t['text_primary']};
+            border: 1px solid {t['field_border']};
+            border-radius: 6px;
+            padding: 3px 6px;
+        }}
     """

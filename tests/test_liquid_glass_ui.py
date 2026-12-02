@@ -8,12 +8,63 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from PySide6.QtWidgets import QApplication, QCheckBox
+from PySide6.QtGui import QColor, QPalette
+from PySide6.QtWidgets import (
+    QAbstractButton, QApplication, QCheckBox, QComboBox, QDialog, QInputDialog, QLabel,
+    QLineEdit, QMessageBox, QSpinBox, QWidget,
+)
 
 import liquid_glass
 import linux_app
 import mac_app
 import tracker
+
+
+def _luminance(color):
+    def channel(value):
+        value /= 255
+        return value / 12.92 if value <= 0.03928 else ((value + 0.055) / 1.055) ** 2.4
+    return 0.2126 * channel(color.red()) + 0.7152 * channel(color.green()) + 0.0722 * channel(color.blue())
+
+
+def _contrast(first, second):
+    high, low = sorted((_luminance(first), _luminance(second)), reverse=True)
+    return (high + 0.05) / (low + 0.05)
+
+
+def _text_contrasts(dialog):
+    """Contrast of each visible text widget's darkest/brightest stroke against its own fill."""
+    dialog.adjustSize()
+    image = dialog.grab().toImage()
+    results = []
+    for widget in dialog.findChildren(QWidget):
+        if not isinstance(widget, (QLabel, QAbstractButton, QComboBox, QLineEdit, QSpinBox)):
+            continue
+        if not widget.isVisibleTo(dialog) or isinstance(widget, QLabel) and not widget.text():
+            continue
+        origin = widget.mapTo(dialog, widget.rect().topLeft())
+        inner = widget.rect().adjusted(3, 3, -3, -3).translated(origin)
+        counts = {}
+        for y in range(inner.top(), inner.bottom() + 1):
+            for x in range(inner.left(), inner.right() + 1):
+                rgb = image.pixel(x, y) & 0xFFFFFF
+                counts[rgb] = counts.get(rgb, 0) + 1
+        if not counts:
+            continue
+        background = QColor(max(counts, key=counts.get))
+        best = max(_contrast(QColor(rgb), background) for rgb in counts)
+        results.append((type(widget).__name__, widget.objectName() or getattr(widget, 'text', lambda: '')(), best))
+    return results
+
+
+def _os_palette(dark):
+    palette = QPalette()
+    window, text, base = ('#1e1e1e', '#ffffff', '#2d2d2d') if dark else ('#ececec', '#000000', '#ffffff')
+    for role, color in ((QPalette.ColorRole.Window, window), (QPalette.ColorRole.Button, window),
+                        (QPalette.ColorRole.Base, base), (QPalette.ColorRole.WindowText, text),
+                        (QPalette.ColorRole.Text, text), (QPalette.ColorRole.ButtonText, text)):
+        palette.setColor(role, QColor(color))
+    return palette
 
 
 class LiquidGlassSettingsTests(unittest.TestCase):
@@ -365,6 +416,76 @@ class LiquidGlassWidgetAndThemeTests(unittest.TestCase):
                 self.assertTrue(card.rect().contains(line.geometry()), (theme, line.text()))
                 self.assertLessEqual(card.mapTo(c.window, card.rect().bottomLeft()).y(), c.window.height())
             self.assertFalse(c.window.grab().isNull())
+
+    def test_first_compact_layout_is_not_shorter_than_its_minimum_size(self):
+        # v1.4.49 sized the window before the theme QSS fonts applied, squeezing the big numbers.
+        c = self.c
+        self.assertTrue(c.compact)
+        c.window.show()
+        self.app.processEvents()
+        self.assertGreaterEqual(c.window.height(), c.window.minimumSizeHint().height())
+        self.assertGreaterEqual(c.compact_time.height(), c.compact_time.sizeHint().height())
+
+        (tracker.BASE / 'settings.json').write_text(json.dumps(dict(level=170, theme='light')), encoding='utf-8')
+        light = mac_app.Controller(self.app, start_worker=False, restore=True)
+        light.timer.stop()
+        try:
+            self.assertEqual(light.resolved_theme, 'light')
+            light.window.show()
+            self.app.processEvents()
+            self.assertGreaterEqual(light.window.height(), light.window.minimumSizeHint().height())
+        finally:
+            light.key_repeat.shutdown()
+            light.start_captures.close()
+            light.window.hide()
+            light.window.deleteLater()
+            self.app.processEvents()
+
+    def _capture_dialog(self, open_dialog):
+        captured = []
+
+        def fake_exec(dialog):
+            captured.append((dialog.windowTitle(), _text_contrasts(dialog)))
+            return QDialog.DialogCode.Rejected
+
+        with patch.object(QDialog, 'exec', fake_exec):
+            open_dialog()
+        self.assertEqual(len(captured), 1)
+        return captured[0]
+
+    def test_dark_custom_dialogs_keep_readable_text_in_both_themes(self):
+        c = self.c
+        c.potion_slots = [{'name': '맑은물', 'unit_cost': 1600}]
+        for theme in ('dark', 'light'):
+            c.set_theme(theme)
+            for open_dialog in (c.repeat_settings, c.manage_potion_slots):
+                title, contrasts = self._capture_dialog(open_dialog)
+                self.assertTrue(contrasts)
+                for kind, text, ratio in contrasts:
+                    self.assertGreaterEqual(ratio, 4.5, (theme, title, kind, text, round(ratio, 2)))
+
+    def test_standard_dialogs_stay_readable_when_theme_and_os_appearance_differ(self):
+        c = self.c
+        original = self.app.palette()
+        self.addCleanup(self.app.setPalette, original)
+        for theme, os_dark in (('light', True), ('dark', False)):
+            self.app.setPalette(_os_palette(os_dark))
+            c.set_theme(theme)
+            message = QMessageBox(QMessageBox.Icon.Information, '사냥 기록 내보내기',
+                                  '기록 3개를 저장했어요.', QMessageBox.StandardButton.Ok, c.window)
+            text_input = QInputDialog(c.window)
+            text_input.setLabelText('닉네임')
+            text_input.setTextValue('곰곰스렁')
+            number_input = QInputDialog(c.window)
+            number_input.setInputMode(QInputDialog.InputMode.IntInput)
+            number_input.setLabelText('배경 불투명도 (%)')
+            number_input.setIntValue(90)
+            for dialog in (message, text_input, number_input):
+                self.addCleanup(dialog.deleteLater)
+                contrasts = _text_contrasts(dialog)
+                self.assertTrue(contrasts)
+                for kind, text, ratio in contrasts:
+                    self.assertGreaterEqual(ratio, 4.5, (theme, os_dark, kind, text, round(ratio, 2)))
 
 
 if __name__ == '__main__':
