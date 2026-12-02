@@ -16,6 +16,25 @@ def native_overlay(widget, level=3):
     return
 
 
+def apply_kwin_blur(widget, radius):
+    """Ask KDE KWin to blur the rounded backdrop behind the X11 window."""
+    from Xlib import Xatom, display
+    import liquid_glass
+
+    region = liquid_glass.rounded_blur_region(widget.width(), widget.height(), radius)
+    if not region:
+        return False
+    connection = display.Display()
+    try:
+        win = connection.create_resource_object('window', int(widget.winId()))
+        atom = connection.intern_atom('_KDE_NET_WM_BLUR_BEHIND_REGION')
+        win.change_property(atom, Xatom.CARDINAL, 32, region)
+        connection.sync()
+    finally:
+        connection.close()
+    return True
+
+
 class Controller(SharedController):
     CAPTURE_MODULE = 'linux_capture'
     CAPTURE_OPTIONS = {'require_active': True}
@@ -39,6 +58,17 @@ class Controller(SharedController):
 
     def native_overlay(self, widget, level=3):
         native_overlay(widget, level)
+
+    def apply_glass(self, widget):
+        if not widget.isVisible() or self.application.platformName() != 'xcb':
+            self.glass_backend = 'solid'
+            return False
+        try:
+            ok = apply_kwin_blur(widget, TrackerWindow.RADIUS)
+        except Exception:
+            ok = False
+        self.glass_backend = 'blur' if ok else 'solid'
+        return ok
 
     def repeat_bridge_class(self):
         from linux_key_repeat import KeyRepeatBridge

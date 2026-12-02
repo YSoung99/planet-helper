@@ -26,7 +26,7 @@ RESOURCES = Path(getattr(sys, '_MEIPASS', Path(__file__).resolve().parent))
 BASE = Path(os.environ.get('PLANET_EXP_DATA_DIR') or (
     Path.home()/'Library'/'Application Support'/'Maple Planet Helper Auto Trial'
     if sys.platform == 'darwin' else Path(__file__).resolve().parent))
-APP_VERSION = '1.4.48'
+APP_VERSION = '1.4.49'
 MAX_BOUNDARY_GAP = 10.0
 BURNING_MAX_LEVEL = 120  # Planet Up & Up grants one bonus level, capped at 120.
 REST_AFTER = 180.0  # EXP unchanged this long: rest counted from the last gain
@@ -226,6 +226,12 @@ def load_settings(path):
             clean['window_opacity'] = float(value)
         else:
             invalid.append('window_opacity')
+    if 'theme' in payload:
+        value = payload['theme']
+        if isinstance(value, str) and value in ('dark', 'light', 'system'):
+            clean['theme'] = value
+        else:
+            invalid.append('theme')
     if invalid:
         log_error('설정 읽기', ValueError('Invalid fields: ' + ', '.join(invalid)))
     return clean, '설정 오류 · 일부 항목 초기화' if invalid else None

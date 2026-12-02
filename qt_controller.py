@@ -30,6 +30,7 @@ import exp_buffs
 import hunt_activity
 import jev
 import jev_assist
+import liquid_glass
 import map_name
 import meso
 import potions
@@ -122,17 +123,23 @@ class TrackerWindow(QWidget):
         self.controller = controller
         self.drag_origin = None
 
-    RADIUS = 16
+    RADIUS = 20
 
     def paintEvent(self, event):
         painter = QPainter(self)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        # Over a blurred background a lighter tint keeps the glass look; without blur
-        # the tint alone carries the chosen opacity.
-        strength = .62 if getattr(self.controller, 'glass', False) else 1.0
-        painter.setBrush(QColor(16, 22, 32, round(self.controller.window_opacity*255*strength)))
-        painter.setPen(QPen(QColor(255, 255, 255, 38), 1))
-        painter.drawRoundedRect(self.rect().adjusted(0, 0, -1, -1), self.RADIUS, self.RADIUS)
+        backend = getattr(
+            self.controller,
+            'glass_backend',
+            'blur' if getattr(self.controller, 'glass', False) else 'solid',
+        )
+        liquid_glass.paint_window_shell(
+            painter,
+            self.rect(),
+            self.RADIUS,
+            theme=getattr(self.controller, 'resolved_theme', 'dark'),
+            opacity=self.controller.window_opacity,
+            backend=backend,
+        )
 
 
     def mousePressEvent(self, event):
@@ -321,7 +328,7 @@ class SharedController(MenuAndSettingsMixin, MesoAndProbesMixin, JevMixin, track
         if visible:
             self.window.show()
             self.native_overlay(self.window, 3 if enabled else 0)
-            self.glass = self.apply_glass(self.window)
+            self.refresh_glass()
         self.window.move(position)
         return enabled
 
@@ -350,6 +357,11 @@ class SharedController(MenuAndSettingsMixin, MesoAndProbesMixin, JevMixin, track
         self.application = application
         self.running = False
         self.generation = 0
+        self.glass = False
+        self.glass_backend = 'solid'
+        self._footer_tone = 'idle'
+        self._repeat_tone = 'idle'
+        self._six_projected = False
         self.events = queue.Queue()
         self.engine = None
         self.last_update = None
@@ -558,6 +570,42 @@ class SharedController(MenuAndSettingsMixin, MesoAndProbesMixin, JevMixin, track
         self.always_on_top = enabled
         self.save_config()
 
+    def refresh_glass(self):
+        if self.window.isVisible():
+            self.glass = self.apply_glass(self.window)
+            self.window.update()
+
+    def set_theme(self, mode):
+        if mode not in liquid_glass.VALID_THEMES:
+            return
+        self.theme = mode
+        from display_panel import apply_theme
+        apply_theme(self)
+        self.refresh_glass()
+        self.save_config()
+
+    def on_system_theme_changed(self, *_):
+        if getattr(self, 'theme', 'dark') == 'system':
+            from display_panel import apply_theme
+            apply_theme(self)
+            self.refresh_glass()
+
+    def refresh_dynamic_tones(self):
+        tokens = liquid_glass.get_tokens(getattr(self, 'resolved_theme', 'dark'))
+        if hasattr(self, 'footer'):
+            footer_style = f"color: {tokens['status_' + getattr(self, '_footer_tone', 'idle')]};"
+            if self.footer.styleSheet() != footer_style:
+                self.footer.setStyleSheet(footer_style)
+        if hasattr(self, 'repeat_status'):
+            repeat_style = f"color: {tokens['status_' + getattr(self, '_repeat_tone', 'idle')]};"
+            if self.repeat_status.styleSheet() != repeat_style:
+                self.repeat_status.setStyleSheet(repeat_style)
+        projected_style = f"color: {tokens['projected']};" if getattr(self, '_six_projected', False) else ''
+        for widget_name in ('recent_six', 'compact_recent_six'):
+            widget = getattr(self, widget_name, None)
+            if widget is not None and widget.styleSheet() != projected_style:
+                widget.setStyleSheet(projected_style)
+
     def update_rate_display(self, now):
         session = self.session
         gap = int(session.gap_seconds(now))
@@ -645,12 +693,14 @@ class SharedController(MenuAndSettingsMixin, MesoAndProbesMixin, JevMixin, track
             self.minute_info.setText(info)
         for widget in (self.recent_minute, self.compact_recent_minute):
             set_exp_stat(widget, one_text, '휴식을 뺀 사냥 시간 기준 최근 1분 획득량')
+        self._six_projected = projected
+        projected_color = liquid_glass.get_tokens(getattr(self, 'resolved_theme', 'dark'))['projected']
         for heading, widget in ((self.six_heading, self.recent_six),
                                 (self.compact_six_heading, self.compact_recent_six)):
             heading.setText(six_heading)
             widget.setAccessibleName(six_heading)
             set_exp_stat(widget, six_text, six_tip)
-            style = 'color:#9fb5c8;' if projected else ''
+            style = f'color: {projected_color};' if projected else ''
             if widget.styleSheet() != style:
                 widget.setStyleSheet(style)
 
@@ -673,7 +723,9 @@ class SharedController(MenuAndSettingsMixin, MesoAndProbesMixin, JevMixin, track
             message = state['error']
         self.repeat_status.setText(message)
         self.repeat_status.setAccessibleDescription(message)
-        self.repeat_status.setStyleSheet('color: '+('#a8edbb' if enabled else '#e7b86e' if state.get('error') or state.get('legacyRunning') else '#98a7b7')+';')
+        self._repeat_tone = 'active' if enabled else 'warn' if state.get('error') or state.get('legacyRunning') else 'idle'
+        repeat_color = liquid_glass.get_tokens(getattr(self, 'resolved_theme', 'dark'))['status_' + self._repeat_tone]
+        self.repeat_status.setStyleSheet(f'color: {repeat_color};')
 
     def toggle_repeat(self):
         self.key_repeat.set_enabled(not self.key_repeat.state.get('enabled', False))
@@ -694,7 +746,7 @@ class SharedController(MenuAndSettingsMixin, MesoAndProbesMixin, JevMixin, track
             QTimer.singleShot(5000, self.run_auto_backup)
         self.window.show()
         self.native_overlay(self.window, 3 if self.always_on_top else 0)
-        self.glass = self.apply_glass(self.window)
+        self.refresh_glass()
         self.window.raise_()
         self.window.activateWindow()
 
@@ -1281,7 +1333,9 @@ class SharedController(MenuAndSettingsMixin, MesoAndProbesMixin, JevMixin, track
         _set_text(self.footer, '● '+footer)
         _set_tooltip(self.footer, ' · '.join(filter(None,[self.session.stop_reason,self.save_warning,self.audit_warning]))
                      if self.session.blocked else warning)
-        footer_style = 'color: '+('#e7b86e' if self.session.blocked or (self.running and delayed) else '#a8edbb' if self.running else '#7c8c9d')+';'
+        self._footer_tone = 'warn' if self.session.blocked or (self.running and delayed) else 'active' if self.running else 'idle'
+        footer_color = liquid_glass.get_tokens(getattr(self, 'resolved_theme', 'dark'))['status_' + self._footer_tone]
+        footer_style = f'color: {footer_color};'
         if footer_style != self.footer.styleSheet():
             self.footer.setStyleSheet(footer_style)
         _set_text(self.current_label, self.value.get())
@@ -1341,7 +1395,7 @@ class SharedController(MenuAndSettingsMixin, MesoAndProbesMixin, JevMixin, track
                 'region': self.region, 'window_region': self.window_region,
                 'position': [self.window.x(), self.window.y()], 'level': self.session.level,
                 'compact': self.compact, 'always_on_top': self.always_on_top,
-                'window_opacity': self.window_opacity, 'auto_hud': self.auto_hud,
+                'window_opacity': self.window_opacity, 'theme': getattr(self, 'theme', 'dark'), 'auto_hud': self.auto_hud,
                 'recent_recording': self.recent_recording, 'burning': self.burning,
                 'jev_enabled': self.jev_enabled, 'jev_full_screen': getattr(self, 'jev_full_screen', True),
                 'auto_measure': self.auto_measure,

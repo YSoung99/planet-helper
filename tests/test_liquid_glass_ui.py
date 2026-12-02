@@ -1,0 +1,371 @@
+import json
+import os
+os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
+import sys
+import tempfile
+import types
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from PySide6.QtWidgets import QApplication, QCheckBox
+
+import liquid_glass
+import linux_app
+import mac_app
+import tracker
+
+
+class LiquidGlassSettingsTests(unittest.TestCase):
+    def test_theme_setting_validates_survives_relaunch_and_preserves_omitted(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'settings.json'
+            path.write_text(json.dumps(dict(level=170, compact=True)), encoding='utf-8')
+            clean, warning = tracker.load_settings(path)
+            self.assertIsNone(warning)
+            self.assertNotIn('theme', clean)
+
+            for theme in ('dark', 'light', 'system'):
+                with self.subTest(theme=theme):
+                    path.write_text(json.dumps(dict(level=170, theme=theme)), encoding='utf-8')
+                    clean, warning = tracker.load_settings(path)
+                    self.assertIsNone(warning)
+                    self.assertEqual(clean['theme'], theme)
+
+        with tempfile.TemporaryDirectory() as folder, patch.object(tracker, 'log_error'):
+            path = Path(folder) / 'settings.json'
+            for bad_theme in ('neon', 123, True, None):
+                with self.subTest(bad_theme=bad_theme):
+                    path.write_text(json.dumps(dict(level=170, theme=bad_theme)), encoding='utf-8')
+                    clean, warning = tracker.load_settings(path)
+                    self.assertEqual(clean, dict(level=170))
+                    self.assertIsNotNone(warning)
+
+
+class LiquidGlassBlurRegionTests(unittest.TestCase):
+    def test_rounded_blur_region_bounds_and_corner_insets(self):
+        region = liquid_glass.rounded_blur_region(360, 180, 20)
+        self.assertTrue(region)
+        self.assertEqual(len(region) % 4, 0)
+        rects = [tuple(region[i:i + 4]) for i in range(0, len(region), 4)]
+        for x, y, w, h in rects:
+            self.assertGreaterEqual(x, 0)
+            self.assertGreaterEqual(y, 0)
+            self.assertGreater(w, 0)
+            self.assertGreater(h, 0)
+            self.assertLessEqual(x + w, 360)
+            self.assertLessEqual(y + h, 180)
+        top_x, top_y, top_w, _ = rects[0]
+        self.assertEqual(top_y, 0)
+        self.assertGreater(top_x, 0)
+        self.assertLess(top_w, 360)
+        mid_x, mid_y, mid_w, mid_h = next(r for r in rects if r[1] == 20)
+        self.assertEqual((mid_x, mid_w, mid_h), (0, 360, 140))
+        self.assertEqual(liquid_glass.rounded_blur_region(0, 100, 10), [])
+        self.assertEqual(liquid_glass.rounded_blur_region(100, 100, 0), [0, 0, 100, 100])
+
+
+class LiquidGlassPlatformHooksTests(unittest.TestCase):
+    def _fake_objc(self, frame):
+        content = types.SimpleNamespace(frame=lambda: (0, 0, 360, 180), superview=lambda: frame)
+        window = types.SimpleNamespace(
+            contentView=lambda: content,
+            setAppearance_=lambda app: setattr(window, 'appearance', app),
+            setOpaque_=lambda flag: setattr(window, 'opaque', flag),
+            setBackgroundColor_=lambda color: setattr(window, 'bg', color),
+            setHasShadow_=lambda flag: setattr(window, 'shadow', flag),
+        )
+        view = types.SimpleNamespace(window=lambda: window)
+        fake_objc = types.SimpleNamespace(objc_object=lambda c_void_p: view)
+        return fake_objc, window
+
+    def test_mac_apply_glass_uses_ns_glass_effect_view_and_falls_back(self):
+        class FakeFrame:
+            def __init__(self):
+                self._subs = []
+
+            def subviews(self):
+                return list(self._subs)
+
+            def addSubview_positioned_relativeTo_(self, sub, pos, rel):
+                self._subs.append(sub)
+
+        class FakeGlassView:
+            @classmethod
+            def alloc(cls):
+                return cls()
+
+            def initWithFrame_(self, rect):
+                self.frame = rect
+                return self
+
+            def setAutoresizingMask_(self, mask):
+                self.mask = mask
+
+            def setFrame_(self, rect):
+                self.frame = rect
+
+            def setStyle_(self, style):
+                self.style = style
+
+            def setCornerRadius_(self, radius):
+                self.corner_radius = radius
+
+            def setTintColor_(self, color):
+                self.tint = color
+
+        class FakeVisualView:
+            @classmethod
+            def alloc(cls):
+                return cls()
+
+            def initWithFrame_(self, rect):
+                self.frame = rect
+                self._layer = types.SimpleNamespace(
+                    setCornerRadius_=lambda r: setattr(self._layer, 'radius', r),
+                    setMasksToBounds_=lambda b: setattr(self._layer, 'masked', b),
+                )
+                return self
+
+            def setBlendingMode_(self, mode):
+                self.blending = mode
+
+            def setState_(self, state):
+                self.state = state
+
+            def setAutoresizingMask_(self, mask):
+                self.mask = mask
+
+            def setWantsLayer_(self, flag):
+                self.wants_layer = flag
+
+            def setFrame_(self, rect):
+                self.frame = rect
+
+            def setMaterial_(self, material):
+                self.material = material
+
+            def layer(self):
+                return self._layer
+
+        widget = types.SimpleNamespace(winId=lambda: 12345)
+
+        frame1 = FakeFrame()
+        fake_objc1, win1 = self._fake_objc(frame1)
+        fake_appkit_liquid = types.SimpleNamespace(
+            NSAppearanceNameAqua='Aqua',
+            NSAppearanceNameDarkAqua='DarkAqua',
+            NSAppearance=types.SimpleNamespace(appearanceNamed_=lambda name: f'Appearance({name})'),
+            NSColor=types.SimpleNamespace(
+                colorWithSRGBRed_green_blue_alpha_=lambda r, g, b, a: ('rgba', r, g, b, round(a, 3)),
+                clearColor=lambda: 'clear',
+            ),
+            NSWindowBelow=-1,
+            NSGlassEffectView=FakeGlassView,
+            NSGlassEffectViewStyleRegular=0,
+            NSVisualEffectView=FakeVisualView,
+        )
+        with patch.dict(sys.modules, {'AppKit': fake_appkit_liquid, 'objc': fake_objc1}):
+            backend = mac_app.apply_glass(widget, 20, theme='light', opacity=0.8)
+            self.assertEqual(backend, 'liquid')
+            self.assertEqual(win1.appearance, 'Appearance(Aqua)')
+            effect = frame1.subviews()[0]
+            self.assertIsInstance(effect, FakeGlassView)
+            self.assertEqual(effect.style, 0)
+            self.assertEqual(effect.corner_radius, 20.0)
+            self.assertEqual(effect.tint[0], 'rgba')
+            self.assertFalse(win1.opaque)
+            self.assertTrue(win1.shadow)
+
+            # Re-applying dark theme reuses the same NSGlassEffectView without duplicating subviews.
+            backend2 = mac_app.apply_glass(widget, 20, theme='dark', opacity=0.9)
+            self.assertEqual(backend2, 'liquid')
+            self.assertEqual(len(frame1.subviews()), 1)
+            self.assertEqual(win1.appearance, 'Appearance(DarkAqua)')
+
+        frame2 = FakeFrame()
+        fake_objc2, win2 = self._fake_objc(frame2)
+        fake_appkit_legacy = types.SimpleNamespace(
+            NSAppearanceNameAqua='Aqua',
+            NSAppearanceNameDarkAqua='DarkAqua',
+            NSAppearance=types.SimpleNamespace(appearanceNamed_=lambda name: f'Appearance({name})'),
+            NSColor=fake_appkit_liquid.NSColor,
+            NSWindowBelow=-1,
+            NSVisualEffectView=FakeVisualView,
+        )
+        with patch.dict(sys.modules, {'AppKit': fake_appkit_legacy, 'objc': fake_objc2}):
+            backend3 = mac_app.apply_glass(widget, 18, theme='dark', opacity=0.9)
+            self.assertEqual(backend3, 'blur')
+            effect3 = frame2.subviews()[0]
+            self.assertIsInstance(effect3, FakeVisualView)
+            self.assertEqual(effect3.material, 13)
+            self.assertEqual(effect3.layer().radius, 18.0)
+
+    def test_linux_apply_kwin_blur_sets_cardinal_region_property(self):
+        recorded = {}
+
+        class FakeWindow:
+            def change_property(self, atom, prop_type, fmt, data):
+                recorded['call'] = (atom, prop_type, fmt, list(data))
+
+        class FakeDisplay:
+            def create_resource_object(self, kind, wid):
+                recorded['resource'] = (kind, wid)
+                return FakeWindow()
+
+            def intern_atom(self, name):
+                return f'ATOM:{name}'
+
+            def sync(self):
+                recorded['synced'] = True
+
+            def close(self):
+                recorded['closed'] = True
+
+        fake_xlib = types.SimpleNamespace(
+            Xatom=types.SimpleNamespace(CARDINAL='CARDINAL'),
+            display=types.SimpleNamespace(Display=FakeDisplay),
+        )
+        widget = types.SimpleNamespace(winId=lambda: 777, width=lambda: 360, height=lambda: 180)
+        with patch.dict(sys.modules, {'Xlib': fake_xlib, 'Xlib.Xatom': fake_xlib.Xatom, 'Xlib.display': fake_xlib.display}):
+            ok = linux_app.apply_kwin_blur(widget, 20)
+        self.assertTrue(ok)
+        self.assertEqual(recorded['resource'], ('window', 777))
+        self.assertEqual(recorded['call'][0], 'ATOM:_KDE_NET_WM_BLUR_BEHIND_REGION')
+        self.assertEqual(recorded['call'][1], 'CARDINAL')
+        self.assertEqual(recorded['call'][2], 32)
+        self.assertTrue(recorded['synced'])
+        self.assertTrue(recorded['closed'])
+
+
+class LiquidGlassWidgetAndThemeTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.base = patch.object(tracker, 'BASE', Path(self.temp.name))
+        self.base.start()
+        self.c = mac_app.Controller(self.app, start_worker=False, restore=False)
+        self.c.timer.stop()
+
+    def tearDown(self):
+        self.c.key_repeat.shutdown()
+        self.c.start_captures.close()
+        self.c.window.hide()
+        self.c.window.deleteLater()
+        self.app.processEvents()
+        self.base.stop()
+        self.temp.cleanup()
+
+    def test_theme_switching_persists_survives_restart_and_updates_menu(self):
+        c = self.c
+        self.assertEqual(c.theme, 'dark')
+        self.assertEqual(c.resolved_theme, 'dark')
+
+        menu = c.build_context_menu()
+        self.addCleanup(menu.deleteLater)
+        top_labels = [a.text() for a in menu.actions() if not a.isSeparator()]
+        self.assertEqual(top_labels, ['사냥 기록 비교', '측정·화면', '게임 인식', '메소·버프', '기록·백업', '도움말·권한', '종료'])
+        screen_menu = next(a for a in menu.actions() if a.text() == '측정·화면').menu()
+        theme_menu = next(a for a in screen_menu.actions() if a.text() == '테마').menu()
+        theme_actions = {a.text(): a for a in theme_menu.actions()}
+        self.assertTrue(theme_actions['다크 글래스'].isChecked())
+        self.assertFalse(theme_actions['라이트 글래스'].isChecked())
+
+        theme_actions['라이트 글래스'].trigger()
+        self.assertEqual(c.theme, 'light')
+        self.assertEqual(c.resolved_theme, 'light')
+        clean, warning = tracker.load_settings(tracker.BASE / 'settings.json')
+        self.assertIsNone(warning)
+        self.assertEqual(clean['theme'], 'light')
+
+        restored = mac_app.Controller(self.app, start_worker=False, restore=True)
+        restored.timer.stop()
+        try:
+            self.assertEqual(restored.theme, 'light')
+            self.assertEqual(restored.resolved_theme, 'light')
+            menu2 = restored.build_context_menu()
+            self.addCleanup(menu2.deleteLater)
+            screen2 = next(a for a in menu2.actions() if a.text() == '측정·화면').menu()
+            theme2 = next(a for a in screen2.actions() if a.text() == '테마').menu()
+            actions2 = {a.text(): a for a in theme2.actions()}
+            self.assertTrue(actions2['라이트 글래스'].isChecked())
+        finally:
+            restored.key_repeat.shutdown()
+            restored.start_captures.close()
+            restored.window.hide()
+            restored.window.deleteLater()
+            self.app.processEvents()
+
+        # System theme live sync updates only when mode == 'system'.
+        c.set_theme('system')
+        with patch('liquid_glass.resolve_theme', return_value='light'):
+            c.on_system_theme_changed()
+            self.assertEqual(c.resolved_theme, 'light')
+        c.set_theme('dark')
+        with patch('liquid_glass.resolve_theme', return_value='light'):
+            c.on_system_theme_changed()
+            self.assertEqual(c.resolved_theme, 'dark')
+
+    def test_glass_switch_behaves_like_qcheckbox_and_renders(self):
+        c = self.c
+        self.assertIsInstance(c.auto_checkbox, QCheckBox)
+        self.assertIsInstance(c.auto_checkbox, liquid_glass.GlassSwitch)
+        self.assertTrue(c.auto_checkbox.isChecked())
+
+        prev = c.auto_checkbox.blockSignals(True)
+        c.auto_checkbox.setChecked(False)
+        c.auto_checkbox.blockSignals(prev)
+        self.assertTrue(c.auto_hud)
+        self.assertFalse(c.auto_checkbox.isChecked())
+        self.assertEqual(c.auto_checkbox._progress, 0.0)
+
+        c.auto_checkbox.setChecked(True)
+        self.assertTrue(c.auto_hud)
+        c.auto_checkbox.click()
+        self.assertFalse(c.auto_hud)
+        if c.compact:
+            c.toggle_display()
+        c.window.show()
+        self.app.processEvents()
+        pix = c.auto_checkbox.grab()
+        self.assertFalse(pix.isNull())
+
+    def test_compact_and_detailed_geometry_and_cards_in_both_themes(self):
+        c = self.c
+        c.potion_slots = [{'name': '맑은물', 'unit_cost': 1600}]
+        c.potion_label.setVisible(True)
+        c.potion_label.setText('물약 · 맑은물 12개 (-19,200)')
+        c.set_jev_status('JEV로 확인 · 사자왕의 성 · 낮은 성벽3')
+        c.set_card_line(c.stall_label, '경험치 멈춤 1분 · JEV 판단: 사냥 중')
+        c.buff_has_templates = True
+        c.apply_buff_results(0)
+
+        for theme in ('dark', 'light'):
+            c.set_theme(theme)
+            # Compact view
+            if not c.compact:
+                c.toggle_display()
+            c.window.show()
+            self.app.processEvents()
+            self.assertEqual(c.window.width(), 360)
+            self.assertLess(c.window.height(), 205)
+            self.assertFalse(c.window.grab().isNull())
+
+            # Detailed view
+            c.toggle_display()
+            self.app.processEvents()
+            self.assertEqual(c.window.width(), 640)
+            self.assertLess(c.window.height(), 480)
+            for line in (c.jev_status, c.stall_label, c.buff_label):
+                self.assertTrue(line.isVisibleTo(c.window))
+                card = line.parentWidget()
+                self.assertTrue(card.rect().contains(line.geometry()), (theme, line.text()))
+                self.assertLessEqual(card.mapTo(c.window, card.rect().bottomLeft()).y(), c.window.height())
+            self.assertFalse(c.window.grab().isNull())
+
+
+if __name__ == '__main__':
+    unittest.main()

@@ -5,6 +5,7 @@ from pathlib import Path
 import threading
 import time
 
+from PySide6.QtGui import QActionGroup
 from PySide6.QtWidgets import (
     QComboBox, QDialog, QFileDialog, QGridLayout, QHBoxLayout,
     QInputDialog, QLabel, QLineEdit, QMenu, QMessageBox, QPushButton,
@@ -13,6 +14,7 @@ from PySide6.QtWidgets import (
 
 import character_hud
 import exp_buffs
+import liquid_glass
 import meso
 import tracker
 
@@ -24,6 +26,7 @@ class MenuAndSettingsMixin:
             round(self.window_opacity * 100), 20, 100)
         if ok:
             self.window_opacity = value / 100
+            self.refresh_glass()
             self.window.update()
             self.save_config()
 
@@ -258,6 +261,16 @@ class MenuAndSettingsMixin:
         measurement = menu.addMenu('측정·화면')
         add_toggle(measurement, '항상 맨 위', self.always_on_top, self.toggle_pin)
         measurement.addAction('배경 투명도', self.opacity_settings)
+        theme_menu = measurement.addMenu('테마')
+        theme_group = QActionGroup(theme_menu)
+        theme_group.setExclusive(True)
+        current_theme = getattr(self, 'theme', 'dark')
+        for key, label in liquid_glass.THEME_LABELS:
+            action = theme_menu.addAction(label)
+            action.setCheckable(True)
+            action.setChecked(current_theme == key)
+            theme_group.addAction(action)
+            action.triggered.connect(lambda checked=False, mode=key: self.set_theme(mode))
         measurement.addSeparator()
         add_toggle(measurement, '경험치 증가 시 자동 측정', self.auto_measure, self.set_auto_measure)
         add_toggle(measurement, '대기 중 최근 경험치 모으기', self.recent_recording, self.set_recent_recording)

@@ -24,30 +24,77 @@ def native_overlay(widget, level=3):
                                   NSWindowCollectionBehaviorFullScreenAuxiliary)
 
 
-def apply_glass(widget, radius):
-    """Put a rounded NSVisualEffectView behind Qt's view so the window blurs what is under it."""
+def apply_glass(widget, radius, *, theme='dark', opacity=0.90):
+    """Put Apple's NSGlassEffectView (or NSVisualEffectView fallback) behind Qt's view."""
+    import AppKit
     import objc
-    from AppKit import NSColor, NSVisualEffectView, NSWindowBelow
     view = objc.objc_object(c_void_p=ctypes.c_void_p(int(widget.winId())))
     window = view.window()
+    if window is None:
+        return None
     content = window.contentView()
+    if content is None:
+        return None
     frame = content.superview()
     if frame is None:
-        return False
-    if not any(isinstance(sub, NSVisualEffectView) for sub in frame.subviews()):
-        effect = NSVisualEffectView.alloc().initWithFrame_(content.frame())
-        effect.setMaterial_(13)        # NSVisualEffectMaterialHUDWindow
-        effect.setBlendingMode_(0)     # behind the window
-        effect.setState_(1)            # always active, even when another app is in front
-        effect.setAutoresizingMask_(2 | 16)  # follow the window's width and height
-        effect.setWantsLayer_(True)
-        effect.layer().setCornerRadius_(radius)
-        effect.layer().setMasksToBounds_(True)
-        frame.addSubview_positioned_relativeTo_(effect, NSWindowBelow, content)
+        return None
+
+    appearance_name = (
+        getattr(AppKit, 'NSAppearanceNameAqua', 'NSAppearanceNameAqua')
+        if theme == 'light'
+        else getattr(AppKit, 'NSAppearanceNameDarkAqua', 'NSAppearanceNameDarkAqua')
+    )
+    appearance_cls = getattr(AppKit, 'NSAppearance', None)
+    if appearance_cls is not None:
+        appearance = appearance_cls.appearanceNamed_(appearance_name)
+        if appearance is not None:
+            window.setAppearance_(appearance)
+
+    opacity = max(0.2, min(1.0, float(opacity)))
+    ns_color = AppKit.NSColor
+    below = AppKit.NSWindowBelow
+    glass_cls = getattr(AppKit, 'NSGlassEffectView', None)
+    if glass_cls is not None:
+        effect = next((sub for sub in frame.subviews() if isinstance(sub, glass_cls)), None)
+        if effect is None:
+            effect = glass_cls.alloc().initWithFrame_(content.frame())
+            effect.setAutoresizingMask_(2 | 16)
+            frame.addSubview_positioned_relativeTo_(effect, below, content)
+        effect.setFrame_(content.frame())
+        effect.setStyle_(getattr(AppKit, 'NSGlassEffectViewStyleRegular', 0))
+        effect.setCornerRadius_(float(radius))
+        if theme == 'light':
+            tint = ns_color.colorWithSRGBRed_green_blue_alpha_(
+                0.96, 0.98, 1.0, max(0.02, min(0.16, opacity * 0.12))
+            )
+        else:
+            tint = ns_color.colorWithSRGBRed_green_blue_alpha_(
+                0.06, 0.09, 0.14, max(0.08, min(0.52, opacity * 0.40))
+            )
+        effect.setTintColor_(tint)
+        backend = 'liquid'
+    else:
+        effect_cls = AppKit.NSVisualEffectView
+        effect = next((sub for sub in frame.subviews() if isinstance(sub, effect_cls)), None)
+        if effect is None:
+            effect = effect_cls.alloc().initWithFrame_(content.frame())
+            effect.setBlendingMode_(0)     # behind the window
+            effect.setState_(1)            # always active, even when another app is in front
+            effect.setAutoresizingMask_(2 | 16)  # follow the window's width and height
+            effect.setWantsLayer_(True)
+            frame.addSubview_positioned_relativeTo_(effect, below, content)
+        effect.setFrame_(content.frame())
+        effect.setMaterial_(12 if theme == 'light' else 13)
+        layer = effect.layer()
+        if layer is not None:
+            layer.setCornerRadius_(float(radius))
+            layer.setMasksToBounds_(True)
+        backend = 'blur'
+
     window.setOpaque_(False)
-    window.setBackgroundColor_(NSColor.clearColor())
+    window.setBackgroundColor_(ns_color.clearColor())
     window.setHasShadow_(True)
-    return True
+    return backend
 
 
 def open_privacy_settings(pane):
@@ -90,10 +137,21 @@ class Controller(SharedController):
         native_overlay(widget, level)
 
     def apply_glass(self, widget):
+        if self.application.platformName() != 'cocoa':
+            self.glass_backend = 'solid'
+            return False
         try:
-            return apply_glass(widget, TrackerWindow.RADIUS)
+            backend = apply_glass(
+                widget,
+                TrackerWindow.RADIUS,
+                theme=getattr(self, 'resolved_theme', 'dark'),
+                opacity=getattr(self, 'window_opacity', .90),
+            )
+            self.glass_backend = backend or 'solid'
+            return bool(backend)
         except Exception as exc:  # the plain tinted window still works
             tracker.log_error('창 배경 흐림', exc)
+            self.glass_backend = 'solid'
             return False
 
     def open_path(self, path):
