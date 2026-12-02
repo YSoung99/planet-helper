@@ -20,7 +20,7 @@ class ViewTests(unittest.TestCase):
         self.app.processEvents();self.base.stop();self.temp.cleanup()
     def test_compact_full_transition_preserves_current_measurement_and_settings(self):
         session=self.c.session;helper=self.c.key_repeat
-        self.assertTrue(self.c.compact);self.assertEqual(self.c.window.width(),360)
+        self.assertTrue(self.c.compact);self.assertEqual(self.c.window.width(),320)
         self.assertLess(self.c.window.height(),205)
         self.c.toggle_display();self.assertFalse(self.c.compact);self.assertEqual(self.c.window.width(),640)
         self.assertLess(self.c.window.height(),480)  # two-column detailed view stays short
@@ -35,7 +35,8 @@ class ViewTests(unittest.TestCase):
         c.toggle_display()
         self.assertTrue(c.meso_label.isVisibleTo(c.window))
         self.assertTrue(c.meso_delta_label.isVisibleTo(c.window))
-        self.assertIs(c.meso_delta_label.parentWidget(), c.total_label.parentWidget())
+        self.assertIs(c.meso_delta_label.parentWidget(), c.meso_label.parentWidget())
+        self.assertIs(c.meso_delta_label.parentWidget(), c.meso_card)
         self.assertEqual(c.meso_delta_label.text(), '—')
         c.running = True
         c.current_character = '본캐'
@@ -336,15 +337,19 @@ class ViewTests(unittest.TestCase):
         c.auto_checkbox.setChecked(True)
         self.assertFalse(c.region_button.isVisibleTo(c.window))
 
-    def test_always_on_top_lives_in_the_settings_menu(self):
+    def test_always_on_top_header_button_and_menu_stay_in_sync(self):
         c=self.c
-        self.assertFalse(hasattr(c,'pin_button'))
+        self.assertTrue(c.pin_button.isCheckable())
+        self.assertTrue(c.pin_button.isChecked())
         menu=c.build_context_menu();self.addCleanup(menu.deleteLater)
         screen=next(a for a in menu.actions() if a.text()=='측정·화면').menu()
         pin=next(a for a in screen.actions() if a.text()=='항상 맨 위')
         self.assertTrue(pin.isChecked())
         pin.trigger();self.assertFalse(c.always_on_top)
+        self.assertFalse(c.pin_button.isChecked())
         self.assertFalse(tracker.load_settings(tracker.BASE/'settings.json')[0]['always_on_top'])
+        c.pin_button.click();self.assertTrue(c.always_on_top)
+        self.assertTrue(tracker.load_settings(tracker.BASE/'settings.json')[0]['always_on_top'])
 
     def test_recognition_card_lines_show_only_with_something_to_say(self):
         c=self.c

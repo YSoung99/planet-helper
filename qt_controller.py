@@ -123,7 +123,7 @@ class TrackerWindow(QWidget):
         self.controller = controller
         self.drag_origin = None
 
-    RADIUS = 20
+    RADIUS = 14
 
     def paintEvent(self, event):
         painter = QPainter(self)
@@ -568,6 +568,11 @@ class SharedController(MenuAndSettingsMixin, MesoAndProbesMixin, JevMixin, track
     def toggle_pin(self, checked):
         enabled = self.apply_pin(bool(checked))
         self.always_on_top = enabled
+        button = getattr(self, 'pin_button', None)
+        if button is not None and button.isChecked() != enabled:
+            blocked = button.blockSignals(True)
+            button.setChecked(enabled)
+            button.blockSignals(blocked)
         self.save_config()
 
     def refresh_glass(self):

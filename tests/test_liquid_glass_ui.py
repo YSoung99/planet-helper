@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (
     QLineEdit, QMessageBox, QSpinBox, QWidget,
 )
 
+import display_panel
 import liquid_glass
 import linux_app
 import mac_app
@@ -327,10 +328,10 @@ class LiquidGlassWidgetAndThemeTests(unittest.TestCase):
         screen_menu = next(a for a in menu.actions() if a.text() == '측정·화면').menu()
         theme_menu = next(a for a in screen_menu.actions() if a.text() == '테마').menu()
         theme_actions = {a.text(): a for a in theme_menu.actions()}
-        self.assertTrue(theme_actions['다크 글래스'].isChecked())
-        self.assertFalse(theme_actions['라이트 글래스'].isChecked())
+        self.assertTrue(theme_actions['다크'].isChecked())
+        self.assertFalse(theme_actions['라이트'].isChecked())
 
-        theme_actions['라이트 글래스'].trigger()
+        theme_actions['라이트'].trigger()
         self.assertEqual(c.theme, 'light')
         self.assertEqual(c.resolved_theme, 'light')
         clean, warning = tracker.load_settings(tracker.BASE / 'settings.json')
@@ -347,7 +348,7 @@ class LiquidGlassWidgetAndThemeTests(unittest.TestCase):
             screen2 = next(a for a in menu2.actions() if a.text() == '측정·화면').menu()
             theme2 = next(a for a in screen2.actions() if a.text() == '테마').menu()
             actions2 = {a.text(): a for a in theme2.actions()}
-            self.assertTrue(actions2['라이트 글래스'].isChecked())
+            self.assertTrue(actions2['라이트'].isChecked())
         finally:
             restored.key_repeat.shutdown()
             restored.start_captures.close()
@@ -406,7 +407,8 @@ class LiquidGlassWidgetAndThemeTests(unittest.TestCase):
                 c.toggle_display()
             c.window.show()
             self.app.processEvents()
-            self.assertEqual(c.window.width(), 360)
+            self.assertEqual(c.window.width(), display_panel.COMPACT_WIDTH)
+            self.assertLessEqual(display_panel.COMPACT_WIDTH, 320)
             self.assertLess(c.window.height(), 205)
             self.assertFalse(c.window.grab().isNull())
 

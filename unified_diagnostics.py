@@ -78,7 +78,7 @@ def run_offline_diagnostics(application, report_path):
         report['display']={'compact_size':[window.width(),window.height()],
                            'background_alpha':window.grab().toImage().pixelColor(5,45).alpha(),
                            'text_opacity':window.windowOpacity()}
-        assert window.width()==360 and window.height()<210, report
+        assert window.width()==320 and window.height()<210, report
         compact_stats = (controller.compact_time, controller.compact_recent_minute,
                          controller.compact_average, controller.compact_recent_six)
         assert all(widget.isVisibleTo(window) for widget in compact_stats), report
