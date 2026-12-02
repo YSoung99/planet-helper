@@ -33,7 +33,11 @@ def _contrast(first, second):
 
 
 def _text_contrasts(dialog):
-    """Contrast of each visible text widget's darkest/brightest stroke against its own fill."""
+    """Contrast of each visible text widget's stylesheet text color against its rendered fill.
+
+    The text color comes from the polished palette, not from glyph pixels, so font
+    fallback and antialiasing on CI runners cannot change the result.
+    """
     dialog.adjustSize()
     image = dialog.grab().toImage()
     results = []
@@ -52,8 +56,9 @@ def _text_contrasts(dialog):
         if not counts:
             continue
         background = QColor(max(counts, key=counts.get))
-        best = max(_contrast(QColor(rgb), background) for rgb in counts)
-        results.append((type(widget).__name__, widget.objectName() or getattr(widget, 'text', lambda: '')(), best))
+        text_color = widget.palette().color(widget.foregroundRole())
+        results.append((type(widget).__name__, widget.objectName() or getattr(widget, 'text', lambda: '')(),
+                        _contrast(text_color, background)))
     return results
 
 
