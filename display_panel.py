@@ -3,9 +3,11 @@ from PySide6.QtCore import Qt
 from PySide6.QtGui import QFont
 from PySide6.QtWidgets import (
     QGridLayout,
+    QFrame,
     QHBoxLayout,
     QLabel,
     QPushButton,
+    QSizePolicy,
     QSpinBox,
     QVBoxLayout,
     QWidget,
@@ -18,6 +20,10 @@ from liquid_glass import (
     GlassSwitch,
     build_stylesheet,
 )
+
+
+COMPACT_WIDTH = 320
+DETAILED_WIDTH = 640
 
 
 def _disconnect_signal(signal, slot):
@@ -41,14 +47,36 @@ def add_stat(c, grid, row, column, title, value):
     return heading
 
 
+def _tabular(widget):
+    font = widget.font()
+    font.setFeature(QFont.Tag('tnum'), 1)
+    widget.setFont(font)
+
+
+def add_row(c, box, title, value):
+    """Add a 'caption ···· value' row with the value right-aligned in tabular digits."""
+    row = QHBoxLayout()
+    row.setSpacing(8)
+    heading = c.label(title, 'statCaption')
+    value.setAccessibleName(title)
+    value.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+    _tabular(value)
+    row.addWidget(heading)
+    row.addStretch()
+    row.addWidget(value)
+    box.addLayout(row)
+    return heading
+
+
 def apply_theme(c):
-    """Apply the resolved dark/light Liquid Glass stylesheet and widget tones."""
+    """Apply the resolved dark/light HUD stylesheet and widget tones."""
     c.resolved_theme = liquid_glass.resolve_theme(getattr(c, 'theme', 'dark'), c.application)
     c.window.setStyleSheet(build_stylesheet(c.resolved_theme, compact=c.compact))
     for name in (
         'compact_body',
         'summary_card',
         'metrics_card',
+        'meso_card',
         'recognition_card',
         'header_pill',
         'auto_checkbox',
@@ -97,7 +125,6 @@ def build(c, config, application, level_value, repeat_bridge=KeyRepeatBridge):
     c.version_label = c.label(__import__('tracker').APP_VERSION, 'versionLabel')
     c.version_label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
     header.addWidget(c.version_label)
-    header.addStretch()
 
     c.level_prefix = c.label('Lv.')
     c.level_picker = QSpinBox()
@@ -119,6 +146,14 @@ def build(c, config, application, level_value, repeat_bridge=KeyRepeatBridge):
     pill_layout = QHBoxLayout(c.header_pill)
     pill_layout.setContentsMargins(3, 2, 3, 2)
     pill_layout.setSpacing(2)
+    c.pin_button = QPushButton('고정')
+    c.pin_button.setObjectName('headerPillBtn')
+    c.pin_button.setCheckable(True)
+    c.pin_button.setChecked(c.always_on_top)
+    c.pin_button.setAccessibleName('항상 맨 위 고정')
+    c.pin_button.setToolTip('다른 창보다 항상 위에 표시')
+    c.pin_button.toggled.connect(c.toggle_pin)
+    pill_layout.addWidget(c.pin_button)
     c.mode_button = QPushButton()
     c.mode_button.setObjectName('headerPillBtn')
     c.mode_button.setAccessibleName('간단 화면 전환')
@@ -145,125 +180,160 @@ def build(c, config, application, level_value, repeat_bridge=KeyRepeatBridge):
     header.addWidget(c.header_pill)
     layout.addLayout(header)
 
-    c.compact_body = GlassCard(variant='neutral', radius=14)
+    c.compact_body = GlassCard(variant='summary', radius=10)
     c.compact_body.setObjectName('metricsCard')
     grid = QGridLayout(c.compact_body)
-    grid.setContentsMargins(11, 7, 11, 7)
-    grid.setHorizontalSpacing(12)
-    grid.setVerticalSpacing(2)
+    grid.setContentsMargins(13, 6, 11, 6)
+    grid.setHorizontalSpacing(14)
+    grid.setVerticalSpacing(3)
     grid.setColumnStretch(0, 1)
     grid.setColumnStretch(1, 1)
     c.compact_time = c.label('00:00:00', 'primaryStat')
     c.compact_recent_six = c.label('—', 'primaryStat')
-    c.compact_average = c.label('—', 'statValue')
-    c.compact_recent_minute = c.label('—', 'statValue')
+    c.compact_average = c.label('—', 'kvValue')
+    c.compact_recent_minute = c.label('—', 'kvValue')
     add_stat(c, grid, 0, 0, '순수 사냥 시간', c.compact_time)
     c.compact_six_heading = add_stat(c, grid, 0, 1, '최근 6분 획득', c.compact_recent_six)
-    add_stat(c, grid, 1, 0, '누적 분당 평균', c.compact_average)
-    add_stat(c, grid, 1, 1, '직전 1분 획득', c.compact_recent_minute)
+    compact_divider = QFrame()
+    compact_divider.setObjectName('divider')
+    compact_divider.setFixedHeight(1)
+    grid.addWidget(compact_divider, 1, 0, 1, 2)
+    for column, (title, value) in enumerate((('분당 평균', c.compact_average),
+                                             ('직전 1분', c.compact_recent_minute))):
+        cell = QVBoxLayout()
+        add_row(c, cell, title, value)
+        grid.addLayout(cell, 2, column)
     c.compact_meso = c.label('메소 대기 · 인벤토리 열면 측정', 'mesoHighlight')
     c.compact_meso.setAccessibleName('간단 화면 메소 지표')
     compact_meso_font = c.compact_meso.font()
     compact_meso_font.setFeature(QFont.Tag('tnum'), 1)
     c.compact_meso.setFont(compact_meso_font)
-    grid.addWidget(c.compact_meso, 2, 0, 1, 2)
+    grid.addWidget(c.compact_meso, 3, 0, 1, 2)
     c.compact_level_eta = c.label('레벨업 예상 —', 'etaLabel')
     c.compact_level_eta.setAccessibleName('레벨업 예상 시간')
+    grid.addWidget(c.compact_level_eta, 4, 0, 1, 2)
     layout.addWidget(c.compact_body)
 
     c.full_body = QWidget()
     c.full_body.setObjectName('body')
     detail = QVBoxLayout(c.full_body)
     detail.setContentsMargins(0, 0, 0, 0)
-    detail.setSpacing(9)
+    detail.setSpacing(8)
 
-    summary = GlassCard(variant='summary', radius=14)
+    # 1) Hero: the three live numbers watched while hunting, plus the level-up outlook.
+    summary = GlassCard(variant='summary', radius=10)
     summary.setObjectName('summaryCard')
     c.summary_card = summary
-    summary_grid = QGridLayout(summary)
-    summary_grid.setContentsMargins(14, 10, 14, 10)
-    summary_grid.setHorizontalSpacing(15)
-    summary_grid.setVerticalSpacing(6)
+    hero = QGridLayout(summary)
+    hero.setContentsMargins(18, 11, 16, 11)
+    hero.setHorizontalSpacing(18)
+    hero.setVerticalSpacing(4)
     for column in range(3):
-        summary_grid.setColumnStretch(column, 1)
+        hero.setColumnStretch(column, 1)
     c.timer_label = c.label('00:00:00', 'primaryStat')
-    c.total_label = c.label('0', 'primaryStat')
-    c.meso_delta_label = c.label('—', 'primaryStat')
-    add_stat(c, summary_grid, 0, 0, '순수 사냥 시간', c.timer_label)
-    add_stat(c, summary_grid, 0, 1, '총 획득 EXP', c.total_label)
-    add_stat(c, summary_grid, 0, 2, '메소 순증감', c.meso_delta_label)
-    c.meso_delta_label.setToolTip('시작 잔액과 마지막 확인 잔액의 차이에서 분류한 거래·구매를 제외한 값입니다.')
-    c.meso_label = c.label('메소 · 측정 중 인벤토리를 열면 기록', 'detailSubtle')
-    c.meso_label.setAccessibleName('인벤토리 메소 잔액')
-    c.meso_label.setToolTip('대기 중이나 측정 중 인벤토리를 열면 잔액을 읽고 사냥 시간 기준으로 시급을 계산합니다.')
-    c.meso_status_label = c.label('시작 잔액 대기 · 종료 잔액 대기', 'detailSubtle')
-    c.meso_status_label.setAccessibleName('시작과 종료 메소 잔액 확인 상태')
-    c.meso_status_label.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-    meso_row = QHBoxLayout()
-    meso_row.addWidget(c.meso_label, 1)
-    meso_row.addWidget(c.meso_status_label)
-    summary_grid.addLayout(meso_row, 1, 0, 1, 3)
-    c.meso_rate_label = c.label('시간당 메소 · 측정 중 인벤토리를 열면 집계', 'mesoHighlight')
-    c.meso_rate_label.setAccessibleName('실시간 메소 효율과 구간 흐름')
-    meso_rate_font = c.meso_rate_label.font()
-    meso_rate_font.setFeature(QFont.Tag('tnum'), 1)
-    c.meso_rate_label.setFont(meso_rate_font)
-    summary_grid.addWidget(c.meso_rate_label, 2, 0, 1, 3)
-    c.potion_label = c.label('', 'potionLabel')
-    c.potion_label.setAccessibleName('단축키 포션 소모량과 물약비')
-    potion_font = c.potion_label.font()
-    potion_font.setFeature(QFont.Tag('tnum'), 1)
-    c.potion_label.setFont(potion_font)
-    c.potion_label.setVisible(bool(getattr(c, 'potion_slots', ())))
-    summary_grid.addWidget(c.potion_label, 3, 0, 1, 3)
+    c.minute_label = c.label('—', 'primaryStat')
+    c.recent_six = c.label('—', 'primaryStat')
+    add_stat(c, hero, 0, 0, '순수 사냥 시간', c.timer_label)
+    add_stat(c, hero, 0, 1, '누적 분당 평균', c.minute_label)
+    c.six_heading = add_stat(c, hero, 0, 2, '최근 6분 획득', c.recent_six)
+    hero_divider = QFrame()
+    hero_divider.setObjectName('divider')
+    hero_divider.setFixedHeight(1)
+    hero.addWidget(hero_divider, 1, 0, 1, 3)
+    c.level_eta = c.label('레벨업 예상 · 평균 집계 후 표시', 'etaLabel')
+    c.level_eta.setWordWrap(True)
+    c.level_eta.setAccessibleName('시간당 경험치와 레벨업 예상 시간')
+    hero.addWidget(c.level_eta, 2, 0, 1, 2)
+    c.time_info = c.label('', 'detailSubtle')
+    c.time_info.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+    hero.addWidget(c.time_info, 2, 2)
     detail.addWidget(summary)
 
+    # 2) Detail cards: EXP and meso, each as aligned "항목 ···· 값" rows.
     columns = QHBoxLayout()
-    columns.setSpacing(10)
+    columns.setSpacing(8)
     detail.addLayout(columns)
-    metrics_card = GlassCard(variant='neutral', radius=14)
+
+    metrics_card = GlassCard(variant='neutral', radius=10)
     metrics_card.setObjectName('metricsCard')
     c.metrics_card = metrics_card
     rates = QVBoxLayout(metrics_card)
-    rates.setContentsMargins(13, 10, 13, 10)
-    rates.setSpacing(8)
-    rates.addWidget(c.label('경험치 흐름', 'sectionTitle'))
-    columns.addWidget(metrics_card, 1)
-    grid = QGridLayout()
-    grid.setHorizontalSpacing(11)
-    grid.setVerticalSpacing(8)
-    grid.setColumnStretch(0, 1)
-    grid.setColumnStretch(1, 1)
-    c.minute_label = c.label('—', 'statValue')
-    c.recent_six = c.label('—', 'statValue')
-    c.recent_minute = c.label('—', 'metric')
-    c.six_label = c.label('—', 'metric')
-    add_stat(c, grid, 0, 0, '누적 분당 평균', c.minute_label)
-    c.six_heading = add_stat(c, grid, 0, 1, '최근 6분 획득', c.recent_six)
-    add_stat(c, grid, 1, 0, '직전 1분 획득', c.recent_minute)
-    add_stat(c, grid, 1, 1, '최근 3분 분당 평균', c.six_label)
-    rates.addLayout(grid)
+    rates.setContentsMargins(14, 10, 14, 10)
+    rates.setSpacing(5)
+    rates.addWidget(c.label('경험치', 'sectionTitle'))
+    c.recent_minute = c.label('—', 'kvValue')
+    c.six_label = c.label('—', 'kvValue')
+    c.total_label = c.label('0', 'kvValue')
+    add_row(c, rates, '직전 1분 획득', c.recent_minute)
+    add_row(c, rates, '최근 3분 분당 평균', c.six_label)
+    add_row(c, rates, '총 획득 EXP', c.total_label)
     rates.addStretch()
+    columns.addWidget(metrics_card, 1)
 
-    recognition_card = GlassCard(variant='neutral', radius=14)
+    meso_card = GlassCard(variant='neutral', radius=10)
+    meso_card.setObjectName('mesoCard')
+    c.meso_card = meso_card
+    meso_box = QVBoxLayout(meso_card)
+    meso_box.setContentsMargins(14, 10, 14, 10)
+    meso_box.setSpacing(5)
+    meso_title = QHBoxLayout()
+    meso_title.addWidget(c.label('메소', 'sectionTitle'))
+    meso_title.addStretch()
+    c.meso_status_label = c.label('시작 잔액 대기 · 종료 잔액 대기', 'detailSubtle')
+    c.meso_status_label.setAccessibleName('시작과 종료 메소 잔액 확인 상태')
+    c.meso_status_label.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+    meso_title.addWidget(c.meso_status_label)
+    meso_box.addLayout(meso_title)
+    c.meso_delta_label = c.label('—', 'kvValueMeso')
+    c.meso_delta_label.setToolTip('시작 잔액과 마지막 확인 잔액의 차이에서 분류한 거래·구매를 제외한 값입니다.')
+    add_row(c, meso_box, '메소 순증감', c.meso_delta_label)
+    c.meso_rate_label = c.label('시간당 메소 · 측정 중 인벤토리를 열면 집계', 'mesoHighlight')
+    c.meso_rate_label.setAccessibleName('실시간 메소 효율과 구간 흐름')
+    c.meso_rate_label.setWordWrap(True)
+    _tabular(c.meso_rate_label)
+    meso_box.addWidget(c.meso_rate_label)
+    c.meso_label = c.label('메소 · 측정 중 인벤토리를 열면 기록', 'detailSubtle')
+    c.meso_label.setAccessibleName('인벤토리 메소 잔액')
+    c.meso_label.setToolTip('대기 중이나 측정 중 인벤토리를 열면 잔액을 읽고 사냥 시간 기준으로 시급을 계산합니다.')
+    c.meso_label.setWordWrap(True)
+    meso_box.addWidget(c.meso_label)
+    c.potion_label = c.label('', 'potionLabel')
+    c.potion_label.setAccessibleName('단축키 포션 소모량과 물약비')
+    c.potion_label.setWordWrap(True)
+    _tabular(c.potion_label)
+    c.potion_label.setVisible(bool(getattr(c, 'potion_slots', ())))
+    meso_box.addWidget(c.potion_label)
+    meso_box.addStretch()
+    columns.addWidget(meso_card, 1)
+
+    # 3) Recognition strip: secondary, so it is one slim full-width card.
+    recognition_card = GlassCard(variant='neutral', radius=10)
     recognition_card.setObjectName('recognitionCard')
     c.recognition_card = recognition_card
     side = QVBoxLayout(recognition_card)
-    side.setContentsMargins(13, 10, 13, 10)
-    side.setSpacing(5)
-    columns.addWidget(recognition_card, 1)
+    side.setContentsMargins(14, 8, 10, 9)
+    side.setSpacing(4)
     recognition_header = QHBoxLayout()
+    recognition_header.setSpacing(6)
     recognition_header.addWidget(c.label('게임 인식', 'sectionTitle'))
+    recognition_header.addSpacing(4)
+    c.current_label = c.label(c.value.get(), 'currentExpLabel')
+    recognition_header.addWidget(c.current_label)
     recognition_header.addStretch()
+    c.auto_checkbox = GlassSwitch('자동 인식')
+    c.auto_checkbox.setAccessibleName('레벨·경험치 자동 인식')
+    c.auto_checkbox.setToolTip('레벨·경험치 자동 인식')
+    c.auto_checkbox.setChecked(c.auto_hud)
+    c.auto_checkbox.toggled.connect(c.toggle_auto_hud)
+    recognition_header.addWidget(c.auto_checkbox)
+    recognition_header.addWidget(c.jev_button)
     c.info_button = QPushButton('인식 정보')
     c.info_button.clicked.connect(c.show_information)
     recognition_header.addWidget(c.info_button)
     side.addLayout(recognition_header)
-    c.source_label = c.label('게임 창 확인 대기')
+    c.source_label = c.label('게임 창 확인 대기', 'muted')
     c.source_label.setWordWrap(True)
     side.addWidget(c.source_label)
-    c.current_label = c.label(c.value.get(), 'currentExpLabel')
-    side.addWidget(c.current_label)
     c.ui_label = c.label('인식 UI: 확인 전')
     c.ui_label.setAccessibleName('현재 인식 UI')
     c.detail_label = c.label(c.status.get(), 'detailSubtle')
@@ -280,14 +350,6 @@ def build(c, config, application, level_value, repeat_bridge=KeyRepeatBridge):
     c.buff_label.setVisible(c.buff_has_templates)
     for line in (c.jev_status, c.stall_label, c.buff_label):
         side.addWidget(line)
-    c.auto_checkbox = GlassSwitch('레벨·경험치 자동 인식')
-    c.auto_checkbox.setChecked(c.auto_hud)
-    c.auto_checkbox.toggled.connect(c.toggle_auto_hud)
-    auto_controls = QHBoxLayout()
-    auto_controls.addWidget(c.auto_checkbox)
-    auto_controls.addStretch()
-    auto_controls.addWidget(c.jev_button)
-    side.addLayout(auto_controls)
     c.manual_controls = QWidget()
     manual_controls = QHBoxLayout(c.manual_controls)
     manual_controls.setContentsMargins(0, 0, 0, 0)
@@ -298,12 +360,8 @@ def build(c, config, application, level_value, repeat_bridge=KeyRepeatBridge):
     manual_controls.addWidget(c.region_button)
     manual_controls.addStretch()
     side.addWidget(c.manual_controls)
-    side.addStretch()
+    detail.addWidget(recognition_card)
 
-    c.level_eta = c.label('레벨업 예상 · 평균 집계 후 표시', 'etaLabel')
-    c.level_eta.setWordWrap(True)
-    c.level_eta.setAccessibleName('시간당 경험치와 레벨업 예상 시간')
-    detail.addWidget(c.level_eta)
     layout.addWidget(c.full_body)
 
     # These live values are shown together in the recognition dialog.
@@ -345,11 +403,12 @@ def build(c, config, application, level_value, repeat_bridge=KeyRepeatBridge):
     c.meso_change_prompt.clicked.connect(c.classify_meso_change)
     layout.addWidget(c.meso_change_prompt)
     status = QHBoxLayout()
-    status.addWidget(c.compact_level_eta)
-    c.time_info = c.label('', 'detailSubtle')
-    status.addWidget(c.time_info)
+    c.status_layout = status
     status.addStretch()
     c.footer = c.label('● 측정 대기')
+    # Long warnings clip instead of pushing the header buttons off a narrow window.
+    c.footer.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+    c.footer.setMinimumWidth(60)
     status.addWidget(c.footer)
     layout.addLayout(status)
 
@@ -413,6 +472,11 @@ def resize(c):
         for column, button in enumerate((c.toggle_button, c.reset_button, c.recent_button)):
             c.measurement_controls.insertWidget(column, button)
 
+    # Detailed view shows the status beside the title; compact keeps it above the buttons.
+    # The live status sits in the header: beside the title in the detailed view, and in
+    # place of the title in the compact view so the narrow window needs no status row.
+    c.header_layout.insertWidget(2, c.footer, 1)
+    c.title_label.setVisible(not c.compact)
     c.compact_body.setVisible(c.compact)
     c.full_body.setVisible(not c.compact)
     c.level_eta.setVisible(not c.compact)
@@ -429,7 +493,7 @@ def resize(c):
 
     c.window.setMinimumSize(0, 0)
     c.window.setMaximumSize(16777215, 16777215)
-    c.window.setFixedWidth(360 if c.compact else 640)
+    c.window.setFixedWidth(COMPACT_WIDTH if c.compact else DETAILED_WIDTH)
     c.window.layout().activate()
     c.window.adjustSize()
     c.window.setFixedHeight(

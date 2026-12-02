@@ -1,22 +1,26 @@
-"""Apple Liquid Glass / Glisse visual tokens, native blur helpers and widgets."""
+"""Solid HUD visual tokens, native blur helpers and widgets.
+
+v1.4.51 replaced the translucent Liquid Glass look with an opaque dark/light HUD:
+the window frame follows the 배경 투명도 setting, while every card, pill and
+button is a solid surface so text stays readable over any game scene.
+"""
 import sys
 
 from PySide6.QtCore import (
     QAbstractAnimation,
     QEasingCurve,
-    QPointF,
     QRectF,
     QSize,
     Qt,
     QVariantAnimation,
 )
-from PySide6.QtGui import QColor, QLinearGradient, QPainter, QPainterPath, QPen
+from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import QApplication, QCheckBox, QWidget
 
 VALID_THEMES = ('dark', 'light', 'system')
 THEME_LABELS = (
-    ('dark', '다크 글래스'),
-    ('light', '라이트 글래스'),
+    ('dark', '다크'),
+    ('light', '라이트'),
     ('system', '시스템 연동'),
 )
 
@@ -35,187 +39,156 @@ def _lerp_color(start, end, t):
 
 
 DARK_TOKENS = {
-    'shell_top': (16, 23, 35),
-    'shell_bottom': (10, 15, 24),
-    'shell_sheen_top': (255, 255, 255, 26),
-    'shell_sheen_mid': (255, 255, 255, 5),
-    'shell_rim_tl': (255, 255, 255, 138),
-    'shell_rim_mid': (255, 255, 255, 42),
-    'shell_rim_br': (255, 255, 255, 72),
-    'shell_inner_top': (255, 255, 255, 34),
-    'card_neutral_top': (255, 255, 255, 28),
-    'card_neutral_bottom': (255, 255, 255, 12),
-    'card_neutral_sheen': (255, 255, 255, 20),
-    'card_neutral_rim_tl': (255, 255, 255, 112),
-    'card_neutral_rim_mid': (255, 255, 255, 32),
-    'card_neutral_rim_br': (255, 255, 255, 56),
-    'card_summary_top': (72, 232, 174, 40),
-    'card_summary_bottom': (32, 196, 142, 16),
-    'card_summary_sheen': (190, 255, 230, 24),
-    'card_summary_rim_tl': (167, 243, 208, 138),
-    'card_summary_rim_mid': (110, 231, 183, 44),
-    'card_summary_rim_br': (110, 231, 183, 76),
-    'pill_top': (255, 255, 255, 24),
-    'pill_bottom': (255, 255, 255, 12),
-    'pill_rim_tl': (255, 255, 255, 96),
-    'pill_rim_mid': (255, 255, 255, 32),
-    'pill_rim_br': (255, 255, 255, 52),
-    'switch_off_bg': (255, 255, 255, 38),
-    'switch_on_bg': (52, 211, 153, 215),
-    'switch_off_border': (255, 255, 255, 82),
-    'switch_on_border': (167, 243, 208, 180),
-    'switch_thumb': (250, 252, 255, 248),
-    'switch_thumb_edge': (255, 255, 255, 255),
-    'switch_shadow': (0, 0, 0, 90),
-    'switch_text': (241, 245, 249, 245),
-    'switch_disabled_text': (226, 232, 240, 125),
-    'text_primary': '#f4f7fb',
+    'shell_bg': (14, 19, 27),
+    'shell_border': (255, 255, 255, 30),
+    'card_neutral_bg': (23, 30, 41, 255),
+    'card_neutral_border': (40, 50, 64, 255),
+    'card_summary_bg': (18, 35, 32, 255),
+    'card_summary_border': (33, 82, 66, 255),
+    'card_summary_accent': (52, 211, 153, 255),
+    'pill_bg': (23, 30, 41, 255),
+    'pill_border': (40, 50, 64, 255),
+    'switch_off_bg': (44, 54, 68, 255),
+    'switch_on_bg': (52, 211, 153, 255),
+    'switch_off_border': (62, 75, 92, 255),
+    'switch_on_border': (110, 231, 183, 255),
+    'switch_thumb': (248, 250, 252, 255),
+    'switch_thumb_edge': (226, 232, 240, 255),
+    'switch_shadow': (0, 0, 0, 110),
+    'switch_text': (241, 245, 249, 255),
+    'switch_disabled_text': (148, 163, 184, 160),
+    'text_primary': '#eef2f7',
     'text_title': '#f8fafc',
-    'text_section': '#f5f7fa',
-    'text_muted': 'rgba(226,234,244,185)',
-    'text_caption': 'rgba(203,214,228,168)',
-    'text_disabled': 'rgba(226,234,244,100)',
-    'primary_stat': '#8ef5c8',
+    'text_section': '#e2e8f0',
+    'text_muted': '#a9b6c6',
+    'text_caption': '#8d9bad',
+    'text_disabled': '#5d6a7a',
+    'primary_stat': '#6ee7b7',
     'stat_value': '#f8fafc',
-    'metric': '#eef3f9',
-    'projected': '#9fb5c8',
-    'meso': '#fde68a',
-    'eta': '#fcd38d',
+    'metric': '#dfe6ef',
+    'projected': '#8ea3b8',
+    'meso': '#fcd34d',
+    'eta': '#fbbf77',
     'potion': '#93c5fd',
-    'current_exp': '#8ef5c8',
+    'current_exp': '#6ee7b7',
     'jev': '#c4b5fd',
-    'status_active': '#8ef5c8',
+    'status_active': '#6ee7b7',
     'status_warn': '#fbbf77',
-    'status_idle': '#94a3b8',
-    'btn_bg': 'rgba(255,255,255,26)',
-    'btn_border': 'rgba(255,255,255,52)',
-    'btn_hover': 'rgba(255,255,255,44)',
-    'btn_pressed': 'rgba(255,255,255,64)',
-    'btn_checked_bg': 'rgba(52,211,153,58)',
-    'btn_checked_fg': '#c7f9e3',
-    'btn_checked_border': 'rgba(110,231,183,115)',
-    'btn_disabled_bg': 'rgba(255,255,255,10)',
-    'btn_disabled_border': 'rgba(255,255,255,20)',
-    'pill_btn_hover': 'rgba(255,255,255,38)',
-    'pill_btn_pressed': 'rgba(255,255,255,58)',
+    'status_idle': '#8d9bad',
+    'btn_bg': '#1d2531',
+    'btn_border': '#2e3a4a',
+    'btn_hover': '#263142',
+    'btn_pressed': '#2f3c50',
+    'btn_checked_bg': '#123b2f',
+    'btn_checked_fg': '#a7f3d0',
+    'btn_checked_border': '#2f8a68',
+    'btn_disabled_bg': '#151b24',
+    'btn_disabled_border': '#222b37',
+    'pill_btn_hover': '#263142',
+    'pill_btn_pressed': '#2f3c50',
     'cta_bg': '#34d399',
-    'cta_hover': '#5eead4',
-    'cta_fg': '#04251a',
+    'cta_hover': '#5ee3b0',
+    'cta_fg': '#03261a',
     'cta_run_bg': '#f5b762',
     'cta_run_hover': '#fbc980',
     'cta_run_fg': '#321c04',
-    'close_fg': 'rgba(235,241,247,168)',
-    'spin_bg': 'rgba(255,255,255,26)',
-    'spin_border': 'rgba(255,255,255,48)',
-    'prompt_bg': 'rgba(251,191,119,38)',
+    'close_fg': '#a9b6c6',
+    'spin_bg': '#1d2531',
+    'spin_border': '#2e3a4a',
+    'prompt_bg': '#2c2316',
     'prompt_fg': '#fde3b5',
-    'prompt_border': 'rgba(251,191,119,78)',
-    'meso_prompt_bg': 'rgba(253,230,138,32)',
+    'prompt_border': '#6b4e22',
+    'meso_prompt_bg': '#29260f',
     'meso_prompt_fg': '#fef08a',
-    'meso_prompt_border': 'rgba(253,230,138,78)',
-    'menu_bg': 'rgba(22,28,38,242)',
+    'meso_prompt_border': '#6b5f1f',
+    'menu_bg': '#161c26',
     'menu_fg': '#f1f5f9',
-    'menu_border': 'rgba(255,255,255,44)',
-    'menu_selected_bg': 'rgba(52,211,153,72)',
+    'menu_border': '#2e3a4a',
+    'menu_selected_bg': '#1d5a45',
     'menu_selected_fg': '#ffffff',
-    'menu_disabled': 'rgba(226,234,244,110)',
-    'menu_sep': 'rgba(255,255,255,28)',
+    'menu_disabled': '#5d6a7a',
+    'menu_sep': '#263040',
+    'divider': '#24443a',
     'dialog_bg': '#161c26',
     'field_bg': '#25303d',
     'field_border': '#35465b',
 }
 
 LIGHT_TOKENS = {
-    'shell_top': (245, 249, 255),
-    'shell_bottom': (230, 238, 250),
-    'shell_sheen_top': (255, 255, 255, 58),
-    'shell_sheen_mid': (255, 255, 255, 10),
-    'shell_rim_tl': (255, 255, 255, 235),
-    'shell_rim_mid': (255, 255, 255, 115),
-    'shell_rim_br': (255, 255, 255, 165),
-    'shell_inner_top': (255, 255, 255, 125),
-    'card_neutral_top': (255, 255, 255, 68),
-    'card_neutral_bottom': (255, 255, 255, 28),
-    'card_neutral_sheen': (255, 255, 255, 42),
-    'card_neutral_rim_tl': (255, 255, 255, 215),
-    'card_neutral_rim_mid': (255, 255, 255, 92),
-    'card_neutral_rim_br': (255, 255, 255, 132),
-    'card_summary_top': (52, 211, 153, 52),
-    'card_summary_bottom': (16, 185, 129, 22),
-    'card_summary_sheen': (255, 255, 255, 48),
-    'card_summary_rim_tl': (255, 255, 255, 225),
-    'card_summary_rim_mid': (52, 211, 153, 96),
-    'card_summary_rim_br': (255, 255, 255, 140),
-    'pill_top': (255, 255, 255, 76),
-    'pill_bottom': (255, 255, 255, 34),
-    'pill_rim_tl': (255, 255, 255, 220),
-    'pill_rim_mid': (255, 255, 255, 96),
-    'pill_rim_br': (255, 255, 255, 145),
-    'switch_off_bg': (15, 23, 42, 46),
-    'switch_on_bg': (16, 185, 129, 230),
-    'switch_off_border': (255, 255, 255, 150),
-    'switch_on_border': (5, 150, 105, 180),
-    'switch_thumb': (255, 255, 255, 252),
-    'switch_thumb_edge': (255, 255, 255, 255),
-    'switch_shadow': (15, 23, 42, 48),
-    'switch_text': (11, 19, 32, 245),
-    'switch_disabled_text': (51, 65, 85, 120),
+    'shell_bg': (243, 246, 250),
+    'shell_border': (15, 23, 42, 46),
+    'card_neutral_bg': (255, 255, 255, 255),
+    'card_neutral_border': (221, 227, 236, 255),
+    'card_summary_bg': (236, 251, 244, 255),
+    'card_summary_border': (167, 233, 204, 255),
+    'card_summary_accent': (16, 185, 129, 255),
+    'pill_bg': (255, 255, 255, 255),
+    'pill_border': (213, 220, 230, 255),
+    'switch_off_bg': (203, 213, 225, 255),
+    'switch_on_bg': (16, 185, 129, 255),
+    'switch_off_border': (182, 194, 209, 255),
+    'switch_on_border': (5, 150, 105, 255),
+    'switch_thumb': (255, 255, 255, 255),
+    'switch_thumb_edge': (226, 232, 240, 255),
+    'switch_shadow': (15, 23, 42, 50),
+    'switch_text': (11, 19, 32, 255),
+    'switch_disabled_text': (100, 116, 139, 170),
     'text_primary': '#0b1320',
     'text_title': '#0b1320',
-    'text_section': '#0b1320',
-    'text_muted': 'rgba(15,23,42,208)',
-    'text_caption': 'rgba(30,41,59,188)',
-    'text_disabled': 'rgba(30,41,59,115)',
-    'primary_stat': '#065f46',
+    'text_section': '#0f172a',
+    'text_muted': '#475569',
+    'text_caption': '#5b6778',
+    'text_disabled': '#94a3b8',
+    'primary_stat': '#047857',
     'stat_value': '#0b1320',
-    'metric': '#111c2d',
-    'projected': '#475569',
+    'metric': '#1e293b',
+    'projected': '#64748b',
     'meso': '#92400e',
-    'eta': '#92400e',
-    'potion': '#1e40af',
-    'current_exp': '#065f46',
-    'jev': '#5b21b6',
-    'status_active': '#065f46',
-    'status_warn': '#92400e',
-    'status_idle': '#475569',
-    'btn_bg': 'rgba(255,255,255,78)',
-    'btn_border': 'rgba(255,255,255,155)',
-    'btn_hover': 'rgba(255,255,255,126)',
-    'btn_pressed': 'rgba(255,255,255,165)',
-    'btn_checked_bg': 'rgba(16,185,129,56)',
-    'btn_checked_fg': '#064e3b',
-    'btn_checked_border': 'rgba(16,185,129,145)',
-    'btn_disabled_bg': 'rgba(255,255,255,36)',
-    'btn_disabled_border': 'rgba(255,255,255,72)',
-    'pill_btn_hover': 'rgba(255,255,255,88)',
-    'pill_btn_pressed': 'rgba(255,255,255,130)',
+    'eta': '#9a3412',
+    'potion': '#1d4ed8',
+    'current_exp': '#047857',
+    'jev': '#6d28d9',
+    'status_active': '#047857',
+    'status_warn': '#9a3412',
+    'status_idle': '#5b6778',
+    'btn_bg': '#ffffff',
+    'btn_border': '#cbd4e0',
+    'btn_hover': '#f1f4f8',
+    'btn_pressed': '#e4e9f0',
+    'btn_checked_bg': '#d1fae5',
+    'btn_checked_fg': '#065f46',
+    'btn_checked_border': '#6ee7b7',
+    'btn_disabled_bg': '#f1f4f8',
+    'btn_disabled_border': '#e2e7ee',
+    'pill_btn_hover': '#f1f4f8',
+    'pill_btn_pressed': '#e4e9f0',
     'cta_bg': '#10b981',
     'cta_hover': '#059669',
     'cta_fg': '#ffffff',
     'cta_run_bg': '#f59e0b',
     'cta_run_hover': '#d97706',
     'cta_run_fg': '#ffffff',
-    'close_fg': 'rgba(30,41,59,190)',
-    'spin_bg': 'rgba(255,255,255,82)',
-    'spin_border': 'rgba(255,255,255,150)',
-    'prompt_bg': 'rgba(245,158,11,48)',
+    'close_fg': '#5b6778',
+    'spin_bg': '#ffffff',
+    'spin_border': '#cbd4e0',
+    'prompt_bg': '#fef3c7',
     'prompt_fg': '#78350f',
-    'prompt_border': 'rgba(217,119,6,110)',
-    'meso_prompt_bg': 'rgba(234,179,8,50)',
+    'prompt_border': '#f5c46b',
+    'meso_prompt_bg': '#fef9c3',
     'meso_prompt_fg': '#713f12',
-    'meso_prompt_border': 'rgba(202,138,4,110)',
-    'menu_bg': 'rgba(246,249,254,228)',
+    'meso_prompt_border': '#eab308',
+    'menu_bg': '#ffffff',
     'menu_fg': '#0b1320',
-    'menu_border': 'rgba(255,255,255,180)',
-    'menu_selected_bg': 'rgba(16,185,129,56)',
+    'menu_border': '#d5dce6',
+    'menu_selected_bg': '#d1fae5',
     'menu_selected_fg': '#064e3b',
-    'menu_disabled': 'rgba(51,65,85,115)',
-    'menu_sep': 'rgba(15,23,42,24)',
+    'menu_disabled': '#94a3b8',
+    'menu_sep': '#e2e7ee',
+    'divider': '#c4ecd9',
     'dialog_bg': '#f6f9fe',
     'field_bg': '#ffffff',
     'field_border': '#c5cfdb',
 }
-
 
 def get_tokens(theme):
     return LIGHT_TOKENS if theme == 'light' else DARK_TOKENS
@@ -279,69 +252,32 @@ def rounded_blur_region(width, height, radius):
     return rects
 
 
-def _bevel_pen(rect, tl_rgba, mid_rgba, br_rgba, width=1.0):
-    gradient = QLinearGradient(rect.topLeft(), rect.bottomRight())
-    gradient.setColorAt(0.0, _rgba(tl_rgba))
-    gradient.setColorAt(0.45, _rgba(mid_rgba))
-    gradient.setColorAt(1.0, _rgba(br_rgba))
-    return QPen(gradient, width)
-
-
 def paint_window_shell(painter, rect, radius, *, theme='dark', opacity=0.90, backend='solid'):
-    """Paint translucent outer Liquid Glass glaze, top sheen, and directional bevel."""
-    tokens = get_tokens(theme)
-    is_light = theme == 'light'
-    if backend == 'liquid':
-        alpha_scale = 0.08 if is_light else 0.26
-    elif backend == 'blur':
-        alpha_scale = 0.30 if is_light else 0.54
-    else:
-        alpha_scale = 0.72 if is_light else 0.88
-    opacity = max(0.2, min(1.0, float(opacity)))
+    """Paint the solid HUD window frame.
 
+    The frame alpha follows the 배경 투명도 setting directly on every backend; native
+    blur only softens what little shows through, it never lowers the alpha.
+    """
+    tokens = get_tokens(theme)
+    opacity = max(0.2, min(1.0, float(opacity)))
     painter.save()
     painter.setRenderHint(QPainter.RenderHint.Antialiasing)
     outer_rect = QRectF(rect).adjusted(0.5, 0.5, -0.5, -0.5)
     path = QPainterPath()
     path.addRoundedRect(outer_rect, radius, radius)
-
-    top_rgb = tokens['shell_top']
-    bottom_rgb = tokens['shell_bottom']
-    top_alpha = max(14, min(255, round(opacity * 255 * alpha_scale)))
-    bottom_alpha = max(12, min(255, round(opacity * 255 * min(1.0, alpha_scale * 1.06))))
-    fill_grad = QLinearGradient(outer_rect.topLeft(), outer_rect.bottomLeft())
-    fill_grad.setColorAt(0.0, QColor(*top_rgb, top_alpha))
-    fill_grad.setColorAt(1.0, QColor(*bottom_rgb, bottom_alpha))
-    painter.fillPath(path, fill_grad)
-
-    painter.save()
-    painter.setClipPath(path)
-    sheen_rect = QRectF(outer_rect.left(), outer_rect.top(), outer_rect.width(), outer_rect.height() * 0.42)
-    sheen = QLinearGradient(sheen_rect.topLeft(), sheen_rect.bottomLeft())
-    sheen.setColorAt(0.0, _rgba(tokens['shell_sheen_top']))
-    sheen.setColorAt(0.55, _rgba(tokens['shell_sheen_mid']))
-    sheen.setColorAt(1.0, QColor(255, 255, 255, 0))
-    painter.fillRect(sheen_rect, sheen)
-    painter.restore()
-
-    inner_rect = outer_rect.adjusted(1.0, 1.0, -1.0, -1.0)
-    inner_radius = max(1.0, radius - 1.0)
-    inner_grad = QLinearGradient(inner_rect.topLeft(), QPointF(inner_rect.left(), inner_rect.top() + inner_rect.height() * 0.45))
-    inner_grad.setColorAt(0.0, _rgba(tokens['shell_inner_top']))
-    inner_grad.setColorAt(1.0, QColor(255, 255, 255, 0))
-    painter.setPen(QPen(inner_grad, 1.0))
+    painter.fillPath(path, QColor(*tokens['shell_bg'], round(opacity * 255)))
+    painter.setPen(QPen(_rgba(tokens['shell_border']), 1.0))
     painter.setBrush(Qt.BrushStyle.NoBrush)
-    painter.drawRoundedRect(inner_rect, inner_radius, inner_radius)
-
-    painter.setPen(_bevel_pen(outer_rect, tokens['shell_rim_tl'], tokens['shell_rim_mid'], tokens['shell_rim_br']))
     painter.drawPath(path)
     painter.restore()
 
 
 class GlassCard(QWidget):
-    """Frosted Liquid Glass surface card with luminous top sheen and specular rim."""
+    """Opaque HUD surface card; the summary variant carries a left accent bar."""
 
-    def __init__(self, variant='neutral', radius=14, parent=None):
+    ACCENT_WIDTH = 3.0
+
+    def __init__(self, variant='neutral', radius=10, parent=None):
         super().__init__(parent)
         self.variant = variant
         self.radius = radius
@@ -361,33 +297,24 @@ class GlassCard(QWidget):
         rect = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
         path = QPainterPath()
         path.addRoundedRect(rect, self.radius, self.radius)
-
-        fill = QLinearGradient(rect.topLeft(), rect.bottomLeft())
-        fill.setColorAt(0.0, _rgba(tokens[prefix + 'top']))
-        fill.setColorAt(1.0, _rgba(tokens[prefix + 'bottom']))
-        painter.fillPath(path, fill)
-
-        painter.save()
-        painter.setClipPath(path)
-        sheen_rect = QRectF(rect.left(), rect.top(), rect.width(), rect.height() * 0.38)
-        sheen = QLinearGradient(sheen_rect.topLeft(), sheen_rect.bottomLeft())
-        sheen.setColorAt(0.0, _rgba(tokens[prefix + 'sheen']))
-        sheen.setColorAt(1.0, QColor(255, 255, 255, 0))
-        painter.fillRect(sheen_rect, sheen)
-        painter.restore()
-
-        painter.setPen(_bevel_pen(
-            rect,
-            tokens[prefix + 'rim_tl'],
-            tokens[prefix + 'rim_mid'],
-            tokens[prefix + 'rim_br'],
-        ))
+        painter.fillPath(path, _rgba(tokens[prefix + 'bg']))
+        if self.variant == 'summary':
+            painter.save()
+            painter.setClipPath(path)
+            painter.fillRect(
+                QRectF(rect.left(), rect.top(), self.ACCENT_WIDTH, rect.height()),
+                _rgba(tokens['card_summary_accent']),
+            )
+            painter.restore()
+        painter.setPen(QPen(_rgba(tokens[prefix + 'border']), 1.0))
         painter.setBrush(Qt.BrushStyle.NoBrush)
         painter.drawPath(path)
 
 
 class GlassPillGroup(QWidget):
-    """Unified capsule glass container for compact header utility actions."""
+    """Solid segmented container for the compact header utility actions."""
+
+    RADIUS = 9.0
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -405,22 +332,17 @@ class GlassPillGroup(QWidget):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         rect = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
-        radius = rect.height() / 2.0
+        radius = min(self.RADIUS, rect.height() / 2.0)
         path = QPainterPath()
         path.addRoundedRect(rect, radius, radius)
-
-        fill = QLinearGradient(rect.topLeft(), rect.bottomLeft())
-        fill.setColorAt(0.0, _rgba(tokens['pill_top']))
-        fill.setColorAt(1.0, _rgba(tokens['pill_bottom']))
-        painter.fillPath(path, fill)
-
-        painter.setPen(_bevel_pen(rect, tokens['pill_rim_tl'], tokens['pill_rim_mid'], tokens['pill_rim_br']))
+        painter.fillPath(path, _rgba(tokens['pill_bg']))
+        painter.setPen(QPen(_rgba(tokens['pill_border']), 1.0))
         painter.setBrush(Qt.BrushStyle.NoBrush)
         painter.drawPath(path)
 
 
 class GlassSwitch(QCheckBox):
-    """Animated Liquid Glass pill toggle switch compatible with QCheckBox APIs."""
+    """Animated HUD pill toggle switch compatible with QCheckBox APIs."""
 
     TRACK_WIDTH = 34
     TRACK_HEIGHT = 19
@@ -515,7 +437,7 @@ class GlassSwitch(QCheckBox):
         painter.setPen(QPen(track_border, 1.0))
         painter.drawRoundedRect(track_rect, track_radius, track_radius)
 
-        # Glossy capsule thumb (stretches subtly while pressed like Liquid Glass).
+        # Capsule thumb that stretches subtly while pressed.
         pad = 2.0
         thumb_h = track_rect.height() - 2.0 * pad
         thumb_w = thumb_h + (2.5 if self._pressed else 0.0)
@@ -547,17 +469,17 @@ class GlassSwitch(QCheckBox):
 
 
 def build_stylesheet(theme, *, compact=False):
-    """Build complete QSS for the main overlay panel in dark or light Liquid Glass."""
+    """Build complete QSS for the main overlay panel in the dark or light solid HUD."""
     t = get_tokens(theme)
     btn_pad = '3px 10px' if compact else '5px 12px'
-    btn_radius = '9px' if compact else '11px'
+    btn_radius = '7px' if compact else '8px'
     btn_font = '10px' if compact else '12px'
     pill_pad = '2px 8px' if compact else '4px 10px'
     pill_font = '10px' if compact else '11px'
     cta_pad = '4px 13px' if compact else '6px 17px'
-    cta_radius = '9px' if compact else '12px'
+    cta_radius = '7px' if compact else '8px'
     cta_font = '11px' if compact else '12px'
-    close_radius = '10px' if compact else '11px'
+    close_radius = '6px'
     close_font = '12px' if compact else '13px'
 
     return f"""
@@ -571,9 +493,12 @@ def build_stylesheet(theme, *, compact=False):
         QLabel#sectionTitle {{ color: {t['text_section']}; font-size: 13px; font-weight: 700; }}
         QLabel#muted {{ color: {t['text_muted']}; }}
         QLabel#detailSubtle {{ color: {t['text_muted']}; font-size: 10px; }}
-        QLabel#statCaption {{ color: {t['text_caption']}; font-size: 11px; font-weight: 600; }}
+        QLabel#statCaption {{ color: {t['text_caption']}; font-size: 11px; font-weight: 600; letter-spacing: 0.2px; }}
         QLabel#metric {{ color: {t['metric']}; font-size: 19px; font-weight: 600; }}
         QLabel#primaryStat {{ color: {t['primary_stat']}; font-size: {'23px' if compact else '24px'}; font-weight: 700; }}
+        QLabel#kvValue {{ color: {t['stat_value']}; font-size: 15px; font-weight: 650; }}
+        QLabel#kvValueMeso {{ color: {t['meso']}; font-size: 15px; font-weight: 650; }}
+        QFrame#divider {{ background: {t['divider']}; border: none; }}
         QLabel#statValue {{ color: {t['stat_value']}; font-size: {'19px' if compact else '20px'}; font-weight: 650; }}
         QLabel#mesoHighlight {{ color: {t['meso']}; font-size: 10px; font-weight: 600; }}
         QLabel#etaLabel {{ color: {t['eta']}; font-size: {'10px' if compact else '11px'}; font-weight: 600; }}
@@ -609,7 +534,7 @@ def build_stylesheet(theme, *, compact=False):
             background: transparent;
             color: {t['text_primary']};
             border: none;
-            border-radius: 8px;
+            border-radius: 6px;
             padding: {pill_pad};
             min-height: 0px;
             font-size: {pill_font};
@@ -617,6 +542,7 @@ def build_stylesheet(theme, *, compact=False):
         }}
         QPushButton#headerPillBtn:hover {{ background: {t['pill_btn_hover']}; }}
         QPushButton#headerPillBtn:pressed {{ background: {t['pill_btn_pressed']}; }}
+        QPushButton#headerPillBtn:checked {{ background: {t['btn_checked_bg']}; color: {t['btn_checked_fg']}; }}
 
         QPushButton#toggle {{
             background: {t['cta_bg']};
@@ -650,7 +576,7 @@ def build_stylesheet(theme, *, compact=False):
             background: {t['prompt_bg']};
             color: {t['prompt_fg']};
             border: 1px solid {t['prompt_border']};
-            border-radius: 10px;
+            border-radius: 8px;
             text-align: left;
             padding: 5px 10px;
             font-size: 11px;
@@ -659,7 +585,7 @@ def build_stylesheet(theme, *, compact=False):
             background: {t['meso_prompt_bg']};
             color: {t['meso_prompt_fg']};
             border: 1px solid {t['meso_prompt_border']};
-            border-radius: 10px;
+            border-radius: 8px;
             text-align: left;
             padding: 5px 10px;
             font-size: 11px;
@@ -669,7 +595,7 @@ def build_stylesheet(theme, *, compact=False):
             background: {t['spin_bg']};
             color: {t['text_primary']};
             border: 1px solid {t['spin_border']};
-            border-radius: 9px;
+            border-radius: 7px;
             padding: 3px 6px;
         }}
 
@@ -677,10 +603,10 @@ def build_stylesheet(theme, *, compact=False):
             background: {t['menu_bg']};
             color: {t['menu_fg']};
             border: 1px solid {t['menu_border']};
-            border-radius: 12px;
-            padding: 6px;
+            border-radius: 8px;
+            padding: 5px;
         }}
-        QMenu::item {{ padding: 6px 26px 6px 22px; border-radius: 8px; }}
+        QMenu::item {{ padding: 6px 26px 6px 22px; border-radius: 5px; }}
         QMenu::item:selected {{ background: {t['menu_selected_bg']}; color: {t['menu_selected_fg']}; }}
         QMenu::item:disabled {{ color: {t['menu_disabled']}; }}
         QMenu::separator {{ height: 1px; background: {t['menu_sep']}; margin: 4px 8px; }}
