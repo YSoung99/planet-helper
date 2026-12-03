@@ -1,4 +1,5 @@
 """Manage versioned Linux installs while keeping the original data directory."""
+import hashlib
 import json
 import os
 import re
@@ -16,6 +17,7 @@ import tracker
 ASSET = 'planet-helper-linux.tar.gz'
 STATE = '.planet-helper-versions.json'
 VERSIONS = '.planet-helper-versions'
+REJECTED_OCR_MARKER = '.planet-ocr-rejected.json'
 DIRECTORY = re.compile(r'v\d+\.\d+\.\d+-[a-z0-9_]+\Z')
 
 
@@ -39,8 +41,34 @@ def state(root):
 def launch(root, key, args=()):
     app = entry(root, key)
     env = dict(os.environ, PLANET_EXP_DATA_DIR=str(root), PLANET_HELPER_INSTALL_ROOT=str(root))
+    if (app / REJECTED_OCR_MARKER).is_file():
+        env['PLANET_HELPER_SKIP_ROOT_OCR'] = '1'
     executable = str(app / '.venv/bin/python')
     os.execve(executable, [executable, str(app / 'linux_app.py'), *args], env)
+
+
+def _file_sha256(path):
+    digest = hashlib.sha256()
+    with Path(path).open('rb') as stream:
+        for chunk in iter(lambda: stream.read(65536), b''):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def reset_to_checkout(root):
+    """Point launcher state back to the git checkout '.' when install-linux.sh re-runs."""
+    root = Path(root)
+    if not (root / STATE).is_file():
+        return False
+    current = state(root).get('current')
+    if current == '.':
+        return False
+    with tempfile.NamedTemporaryFile(mode='w', dir=root, prefix='.planet-switch-', delete=False) as stream:
+        temporary = Path(stream.name)
+        json.dump({'current': '.', 'previous': current}, stream)
+    temporary.replace(root / STATE)
+    prune_old_versions(root)
+    return True
 
 
 def prune_old_versions(root):
@@ -129,6 +157,12 @@ class LinuxUpdateBackend:
                     subprocess.run([python, '-c', 'import sys; sys.path.insert(0, "."); import _planet_ocr'],
                                    cwd=str(destination), check=True, capture_output=True, timeout=30)
                 except (OSError, subprocess.SubprocessError):
+                    try:
+                        digest = _file_sha256(extension)
+                        (destination / REJECTED_OCR_MARKER).write_text(
+                            json.dumps({'sha256': digest}), encoding='utf-8')
+                    except OSError:
+                        pass
                     extension.unlink(missing_ok=True)
             return previous['current'], destination.name, destination
         except Exception:
@@ -153,6 +187,9 @@ if __name__ == '__main__':
 
     operation, folder, *args = sys.argv[1:]
     root = Path(folder)
+    if operation == 'reset-current':
+        reset_to_checkout(root)
+        raise SystemExit(0)
     with (root / 'app.lock').open('a') as lock:
         if operation == 'switch':
             expected, target = args

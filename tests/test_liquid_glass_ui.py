@@ -11,7 +11,7 @@ from unittest.mock import patch
 from PySide6.QtGui import QColor, QPalette
 from PySide6.QtWidgets import (
     QAbstractButton, QApplication, QCheckBox, QComboBox, QDialog, QInputDialog, QLabel,
-    QLineEdit, QMessageBox, QSpinBox, QWidget,
+    QLineEdit, QMessageBox, QPushButton, QSpinBox, QTableWidget, QWidget,
 )
 
 import display_panel
@@ -493,6 +493,122 @@ class LiquidGlassWidgetAndThemeTests(unittest.TestCase):
                 self.assertTrue(contrasts)
                 for kind, text, ratio in contrasts:
                     self.assertGreaterEqual(ratio, 4.5, (theme, os_dark, kind, text, round(ratio, 2)))
+
+    def test_update_button_layout_in_compact_and_detailed_modes(self):
+        c = self.c
+        btn = QPushButton('업데이트')
+        c.updates = types.SimpleNamespace(release=None)
+        display_panel.attach_update_button(c, btn)
+        self.assertTrue(c.compact)
+        c.window.show()
+        self.app.processEvents()
+        self.assertEqual(c.window.width(), display_panel.COMPACT_WIDTH)
+        self.assertFalse(btn.isVisibleTo(c.window))
+        self.assertTrue(c.window.rect().contains(c.header_pill.geometry()))
+        self.assertEqual(c.options_button.text(), '설정')
+
+        c.updates.release = object()
+        display_panel.sync_update_indicator(c)
+        self.assertEqual(c.options_button.text(), '설정•')
+
+        c.toggle_display()
+        self.app.processEvents()
+        self.assertEqual(c.window.width(), display_panel.DETAILED_WIDTH)
+        self.assertTrue(btn.isVisibleTo(c.window))
+        self.assertEqual(c.options_button.text(), '설정')
+        header_widgets = [c.header_layout.itemAt(i).widget() for i in range(c.header_layout.count())]
+        self.assertEqual(header_widgets, [c.title_label, c.version_label, c.footer, btn, c.header_pill])
+        self.assertTrue(c.window.rect().contains(btn.geometry()))
+        self.assertTrue(c.window.rect().contains(c.header_pill.geometry()))
+
+    def test_all_custom_dialogs_keep_readable_text_in_both_themes(self):
+        from datetime import datetime
+        import hud_information
+        import meso
+        import record_history
+
+        c = self.c
+        c.potion_slots = [{'name': '맑은물', 'unit_cost': 1600}]
+        balance = meso.SessionMeso()
+        balance.observe(10_000_000, active_seconds=0.0)
+        balance.observe(13_000_000, threshold=1_000_000, active_seconds=600.0)
+        sample_row = dict(
+            session_id='20261202-120000-1',
+            started=datetime(2026, 12, 2, 12, 0),
+            level=169,
+            active=600.0,
+            idle=0.0,
+            character_name='곰곰스렁',
+            detected_character='곰곰스렁',
+            exp_buff_intervals={},
+            level_ups=0,
+            meso=3_000_000,
+            meso_trade=0,
+            meso_large_changes=1,
+            meso_seconds=600.0,
+            potions={},
+            gained=600_000,
+            per_minute=1_000.0,
+            rate_gain=600_000,
+            rate_seconds=600.0,
+            gap=0.0,
+            gap_gain=0,
+            blocked=False,
+            stop_reason='',
+            suspect_jump=False,
+            start_level=169,
+            end_level=169,
+            start_exp_raw=None,
+            end_exp_raw=None,
+            changes=[],
+            memo='사자왕의 성 · 낮은 성벽2',
+            stalls={},
+            blocked_ack=False,
+            character_inferred=False,
+        )
+        original = self.app.palette()
+        self.addCleanup(self.app.setPalette, original)
+        for theme, os_dark in (('dark', False), ('light', True)):
+            self.app.setPalette(_os_palette(os_dark))
+            c.set_theme(theme)
+            for open_dialog in (
+                c.repeat_settings,
+                c.manage_potion_slots,
+                lambda: record_history.classify_meso_dialog(c.window, balance),
+                lambda: record_history.show_session_detail(c.window, sample_row),
+            ):
+                with patch('record_history.load_session_meso', return_value=balance):
+                    title, contrasts = self._capture_dialog(open_dialog)
+                self.assertTrue(contrasts)
+                for kind, text, ratio in contrasts:
+                    self.assertGreaterEqual(ratio, 4.5, (theme, title, kind, text, round(ratio, 2)))
+
+            with patch('mac_app.native_overlay'):
+                info_dlg = hud_information.build_dialog(c)
+            try:
+                self.app.processEvents()
+                info_contrasts = _text_contrasts(info_dlg)
+                self.assertTrue(info_contrasts)
+                for kind, text, ratio in info_contrasts:
+                    self.assertGreaterEqual(ratio, 4.5, (theme, '인식 정보', kind, text, round(ratio, 2)))
+            finally:
+                info_dlg.close()
+                info_dlg.deleteLater()
+
+            with patch('record_history.collect', return_value=[dict(sample_row)]):
+                hist_dlg = record_history.build_dialog(c)
+            try:
+                hist_dlg.show()
+                self.app.processEvents()
+                table = hist_dlg.findChild(QTableWidget, 'records')
+                self.assertEqual(table.columnCount(), 8)
+                hist_contrasts = _text_contrasts(hist_dlg)
+                self.assertTrue(hist_contrasts)
+                for kind, text, ratio in hist_contrasts:
+                    self.assertGreaterEqual(ratio, 4.5, (theme, '사냥 기록 비교', kind, text, round(ratio, 2)))
+            finally:
+                hist_dlg.close()
+                hist_dlg.deleteLater()
 
 
 if __name__ == '__main__':

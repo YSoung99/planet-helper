@@ -680,3 +680,69 @@ class ViewTests(unittest.TestCase):
             c.poll()
         self.assertEqual(c.timer_label.text(), '00:00:16')
         self.assertEqual(c.compact_time.text(), '00:00:16')
+
+    def test_auto_end_trims_five_minute_pause_and_ignores_flat_gap(self):
+        c = self.c
+        c.recent_permission = True
+        c.set_auto_measure(True)
+        base = 172680132
+        self.feed_recent([(100, base), (102, base+1000), (104, base+2000)])
+        with patch('time.monotonic', return_value=105):
+            c.poll()
+            self.assertTrue(c.running)
+            sid = c.session.session_id
+        exp = base + 2000
+        for stamp in range(107, 223, 5):
+            exp += 500
+            self.live(stamp, exp)
+        with patch('time.monotonic', return_value=223):
+            c.poll()
+            self.assertEqual(c.session.last_gain_at, 222)
+        # Flat observations including a 28s (> MAX_BOUNDARY_GAP) occlusion gap must not reset last_gain_at.
+        for stamp in (227, 232, 260, 265, 350, 450, 521):
+            self.live(stamp, exp)
+        with patch('time.monotonic', return_value=521):
+            c.poll()
+            self.assertTrue(c.running)
+        self.live(523, exp)
+        with patch('time.monotonic', return_value=523):
+            c.poll()
+        self.assertFalse(c.running)
+        self.assertEqual(c.session.ended, 222)
+        self.assertEqual(c.session.elapsed(600), 120)
+        restored = tracker.load_saved_session(tracker.BASE/'records'/(sid+'.csv'), 169, 600)
+        self.assertEqual(restored.elapsed(600), 120)
+        self.assertAlmostEqual(
+            restored.rate_estimate(600)['cumulative'],
+            c.session.rate_estimate(600)['cumulative'],
+            delta=.1,
+        )
+
+    def test_auto_end_failed_save_rolls_back_trailing_trim(self):
+        c = self.c
+        c.recent_permission = True
+        c.set_auto_measure(True)
+        base = 172680132
+        self.feed_recent([(100, base), (102, base+1000), (104, base+2000)])
+        with patch('time.monotonic', return_value=105):
+            c.poll()
+        for stamp in (110, 200, 300, 403):
+            self.live(stamp, base+2000)
+        with patch('time.monotonic', return_value=403):
+            c.poll()
+            self.assertTrue(c.running)
+        before_rows = list(c.session.rows)
+        before_samples = list(c.session.samples)
+        before_hunt = list(c.session.hunt_points)
+        self.live(405, base+2000)
+        with patch.object(c, 'save_observation', side_effect=OSError('disk full')), \
+                patch('time.monotonic', return_value=405):
+            c.poll()
+        self.assertFalse(c.running)
+        self.assertIsNone(c.session.ended)
+        self.assertEqual(len(c.session.rows), len(before_rows) + 1)
+        self.assertEqual(c.session.rows[:-1], before_rows)
+        self.assertEqual(c.session.rows[-1][3], 303.0)
+        self.assertEqual(list(c.session.samples)[:-1], before_samples)
+        self.assertEqual(c.session.samples[-1][0], 405)
+        self.assertEqual(c.session.hunt_points, before_hunt)

@@ -161,6 +161,10 @@ class WindowCapture:
         rect = content_filter.contentRect()
         width, height = float(rect.size.width), float(rect.size.height)
         scale = float(content_filter.pointPixelScale())
+        if width <= 0 or height <= 0 or scale <= 0:
+            self.content = None
+            self._cached_filter = None
+            raise RuntimeError('MapleStory Worlds 게임 창 대기 · 실행/최소화 상태 확인')
         configuration = SCStreamConfiguration.alloc().init()
         configuration.setShowsCursor_(False)
         configuration.setCapturesAudio_(False)
@@ -185,6 +189,10 @@ class WindowCapture:
             bounds = (float(frame.origin.x),float(frame.origin.y),float(frame.size.width),float(frame.size.height))
             content_filter, width, height, scale, configuration = self._filter_and_config(
                 window, bounds, SCContentFilter, SCStreamConfiguration)
+            if width <= 0 or height <= 0:
+                self.content = None
+                self._cached_filter = None
+                raise RuntimeError('MapleStory Worlds 게임 창 대기 · 실행/최소화 상태 확인')
             if roi is None and legacy_region is not None:
                 roi = region_from_desktop(legacy_region,bounds)
             if roi is not None:

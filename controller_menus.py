@@ -33,12 +33,7 @@ class MenuAndSettingsMixin:
     def repeat_settings(self):
         dialog = QDialog(self.window)
         dialog.setWindowTitle('연타 설정과 권한')
-        dialog.setStyleSheet(
-            'QDialog { background: #151b24; } QLabel { color: #d5dee8; }'
-            ' QComboBox { background: #25303d; color: #e8f0f6; padding: 4px; }'
-            ' QSpinBox { background: #25303d; color: #e8f0f6; }'
-            ' QPushButton { background: #25303d; color: #e8f0f6; border: 1px solid #35465b;'
-            ' border-radius: 6px; padding: 5px 12px; }')
+        dialog.setStyleSheet(liquid_glass.build_dialog_stylesheet(liquid_glass.dialog_theme(self)))
         layout = QVBoxLayout(dialog)
         layout.addWidget(QLabel('키를 누르는 동안 게임 창에서만 반복해요.'))
         layout.addWidget(QLabel('설정을 저장하면 연타가 꺼져요.'))
@@ -214,9 +209,12 @@ class MenuAndSettingsMixin:
                 try:
                     if current_push_only:
                         uploaded = cloud_sync.push(remote, exclude_sessions=self._active_session_exclusions)
-                        cloud_sync.save_state(dict(time=time.time(), ok=True, kind='push', uploaded=uploaded))
-                        if not text:
-                            text = '구글 드라이브에 기록 올림'
+                        if uploaded is not None:
+                            cloud_sync.save_state(dict(time=time.time(), ok=True, kind='push', uploaded=uploaded))
+                            if not text:
+                                text = '구글 드라이브에 기록 올림'
+                        elif not text:
+                            text = '구글 드라이브에 올릴 기록 없음'
                     else:
                         text = '구글 드라이브 ' + cloud_sync.describe(
                             cloud_sync.sync(remote, exclude_sessions=self._active_session_exclusions))
@@ -365,7 +363,7 @@ class MenuAndSettingsMixin:
         self.save_config()
         if self.nickname_sample and self.nickname_sample[0] == source and self.nickname_sample[2] == key:
             self.character_candidate = (self.character_candidate[0], name)
-            self.set_detected_character((self.character_identity[0], name))
+            self.set_detected_character((self.character_identity[0], name), corrected=True)
 
     def meso_threshold_settings(self):
         text, ok = QInputDialog.getText(
@@ -434,11 +432,7 @@ class MenuAndSettingsMixin:
             return
         dialog = QDialog(self.window)
         dialog.setWindowTitle('등록된 포션 슬롯 관리')
-        dialog.setStyleSheet(
-            'QDialog { background:#151b24; color:#e8f0f6; } QLabel { color:#d5dee8; }'
-            ' QSpinBox { background:#25303d; color:#e8f0f6; }'
-            ' QPushButton { background:#25303d; color:#e8f0f6; border:1px solid #35465b;'
-            ' border-radius:6px; padding:5px 12px; }')
+        dialog.setStyleSheet(liquid_glass.build_dialog_stylesheet(liquid_glass.dialog_theme(self)))
         layout = QVBoxLayout(dialog)
         layout.addWidget(QLabel('단축키 포션 슬롯의 개당 가격을 수정하거나 삭제할 수 있어요.'))
         rows_box = QVBoxLayout()

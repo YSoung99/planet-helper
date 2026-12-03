@@ -61,8 +61,12 @@ class MesoAndProbesMixin:
         active_at_seed = 0.0
         if self.session.started is not None and idle_stamp > self.session.started:
             active_at_seed = self.session.active_elapsed(idle_stamp)
-        if self.session.meso.seed(idle_value, source, reference_stamp, opening=0, active_seconds=active_at_seed):
+        was_visible = self.meso_visible
+        if self.session.meso.seed(idle_value, source, reference_stamp, opening=self.meso_opening,
+                                  active_seconds=active_at_seed):
             self.clear_meso_confirmation(source)
+            # The inventory that was already open is the same opening, not a new one.
+            self.meso_visible = was_visible
             self.session.meso_dirty = True
             return True
         return False
@@ -83,7 +87,7 @@ class MesoAndProbesMixin:
                 self.clear_meso_confirmation(None)
             elif not self.meso_source[1] and character:
                 self.meso_source = (self.meso_source[0], character, self.meso_source[2])
-        if session.meso.source is not None:
+        if self.running and session.meso.source is not None:
             if (session.meso.source[0] != self.generation or character is None
                     or (session.meso.source[1] and character and session.meso.source[1] != character)):
                 session.meso.check_source(None)
@@ -511,7 +515,7 @@ class MesoAndProbesMixin:
                 tracker.log_error('캐릭터 HUD 판독', exc)
             if recent:
                 return
-            if self.jev_enabled:
+            if self.jev_enabled and getattr(self, 'jev_full_screen', True):
                 self.jev_frames.remember(stamp, frame)
             retry = getattr(self, 'map_retry_at', None)
             if (retry is not None and self.running and self.session.started is not None
@@ -521,7 +525,8 @@ class MesoAndProbesMixin:
             try:
                 if window is not None and self.buff_has_templates:
                     revision = self.buff_revision
-                    readings = self.jev_buff_readings(frame, stamp, self.buff_detector.read(frame, tracker.BASE))
+                    readings = self.jev_buff_readings(frame, stamp, self.buff_detector.read(frame, tracker.BASE),
+                                                      scope=(generation, window, revision))
                     self.buff_results.put((generation, window, revision, stamp, readings))
             except Exception as exc:
                 tracker.log_error('경험치 버프 판독', exc)
@@ -565,19 +570,62 @@ class MesoAndProbesMixin:
             fields.append(job)
         self.source_label.setText(' · '.join(fields))
 
-    def set_detected_character(self, identity):
+    def set_detected_character(self, identity, *, corrected=False):
         self.character_identity = identity
         self.update_capture_label()
         nickname = identity[1]
         session = self.session
+        if corrected and nickname and self.running:
+            self._apply_corrected_character(nickname)
+            return
         if self.running and nickname and not session.character_conflict and nickname != session.character_name:
+            # Before Auto-HUD's first nickname, meso readings carry the remembered current_character,
+            # which may be stale; the HUD is the authority for the screen those readings came from.
+            unverified = self.current_character if session.character_name is None and self.auto_hud else None
             session.character_conflict = session.character_name is not None
             session.character_name = None if session.character_conflict else nickname
+            if unverified and unverified != nickname:
+                self._retag_unverified_meso(unverified, nickname)
             if session.rows:
                 try:
                     self.save_summary()
                 except OSError as exc:
                     tracker.log_error('사냥 기록 캐릭터 저장', exc)
+
+    def _retag_unverified_meso(self, fallback, nickname):
+        if (self.meso_source is not None and self.meso_source[0] == self.generation
+                and self.meso_source[1] == fallback):
+            self.meso_source = (self.meso_source[0], nickname, self.meso_source[2])
+        balance = self.session.meso
+        if balance.source is not None and balance.source[0] == self.generation and balance.source[1] == fallback:
+            balance.source = (balance.source[0], nickname, balance.source[2])
+
+    def _apply_corrected_character(self, nickname):
+        """The user typed the real nickname: replace the OCR guess without aborting meso tracking."""
+        session = self.session
+        previous, was_conflict = session.character_name, session.character_conflict
+        session.character_name = nickname
+        session.character_conflict = False
+        window = None
+        if self.meso_source is not None and self.meso_source[0] == self.generation:
+            self.meso_source = (self.meso_source[0], nickname, self.meso_source[2])
+            window = self.meso_source[2]
+        else:
+            hud = getattr(self, 'character_source', None)
+            if hud and hud[0] == self.generation:
+                window = hud[1]
+        balance = session.meso
+        if (balance.source is not None and balance.source[0] == self.generation
+                and (window is None or window == balance.source[2])):
+            balance.source = (balance.source[0], nickname, balance.source[2])
+            # Same measurement and window: only the misread nickname tripped the source check.
+            if window is not None or was_conflict:
+                balance.source_changed = False
+        if previous != nickname and session.rows:
+            try:
+                self.save_summary()
+            except OSError as exc:
+                tracker.log_error('사냥 기록 캐릭터 저장', exc)
 
     def apply_character_results(self, now):
         while not self.character_results.empty():

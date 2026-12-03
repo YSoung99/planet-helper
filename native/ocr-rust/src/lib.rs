@@ -367,6 +367,7 @@ fn digit_consensus(readings: &[Reading], total: u64) -> Option<(Value, f64, Stri
 struct Models {
     medium: Model,
     fast: Option<Model>,
+    last_scored: Vec<(String, f64)>,
 }
 
 impl Models {
@@ -376,6 +377,7 @@ impl Models {
         total: Option<u64>,
         allow_fast: bool,
     ) -> Result<LineResult, Failure> {
+        self.last_scored.clear();
         let mut fast_readings = Vec::new();
         if let (Some(fast), Some(total)) = (self.fast.as_mut().filter(|_| allow_fast), total) {
             let color = read_variant(fast, image, Filter::Color, 2, 0, Some(total))?;
@@ -409,6 +411,7 @@ impl Models {
                 .chain(&fast_readings)
                 .all(|entry| !contains_digits(&entry.raw))
         {
+            self.last_scored = scored_readings(&readings);
             readings.extend(fast_readings);
             return Ok(format_result(None, readings));
         }
@@ -421,6 +424,7 @@ impl Models {
                 })
             });
             if accepted.is_some() {
+                self.last_scored = scored_readings(&readings);
                 readings.extend(fast_readings);
                 return Ok(format_result(accepted, readings));
             }
@@ -440,6 +444,7 @@ impl Models {
             let accepted = cross_model(&extra, &fast_readings, total);
             readings.push(extra);
             if accepted.is_some() {
+                self.last_scored = scored_readings(&readings);
                 readings.extend(fast_readings);
                 return Ok(format_result(accepted, readings));
             }
@@ -452,9 +457,7 @@ impl Models {
                     .or_else(|| supporting_value(&entry.raw))
                     .is_some_and(|value| consistent(value, total))
             });
-            let padded_width = (48.0 * f64::from(image.width() + 10)
-                / f64::from(image.height() + 10))
-            .ceil() as usize;
+            let padded_width = retry_padded_width(image);
             if plausible && padded_width.next_multiple_of(4) < 320 {
                 let mut wide = Vec::new();
                 for filter in [Filter::Color, second, third] {
@@ -470,6 +473,7 @@ impl Models {
                         .or_else(|| cross_model(wide.last().unwrap(), &fast_readings, total));
                     if accepted.is_some() {
                         readings.extend(wide);
+                        self.last_scored = scored_readings(&readings);
                         readings.extend(fast_readings);
                         return Ok(format_result(accepted, readings));
                     }
@@ -477,10 +481,24 @@ impl Models {
                 readings.extend(wide);
             }
         }
-        readings.extend(fast_readings);
+        self.last_scored = scored_readings(&readings);
         let accepted = total.and_then(|total| digit_consensus(&readings, total));
+        readings.extend(fast_readings);
         Ok(format_result(accepted, readings))
     }
+}
+
+fn scored_readings(readings: &[Reading]) -> Vec<(String, f64)> {
+    readings
+        .iter()
+        .map(|entry| (entry.raw.clone(), entry.confidence))
+        .collect()
+}
+
+fn retry_padded_width(image: &RgbImage) -> usize {
+    let eff = effective_scale(image.height(), 4);
+    (48.0 * f64::from(image.width() * eff + 40) / f64::from(image.height() * eff + 40)).ceil()
+        as usize
 }
 
 fn contains_digits(raw: &str) -> bool {
@@ -538,8 +556,19 @@ impl Recognizer {
             .transpose()
             .map_err(runtime_error)?;
         Ok(Self {
-            models: Mutex::new(Models { medium, fast }),
+            models: Mutex::new(Models {
+                medium,
+                fast,
+                last_scored: Vec::new(),
+            }),
         })
+    }
+
+    fn last_scored_readings(&self) -> PyResult<Vec<(String, f64)>> {
+        self.models
+            .lock()
+            .map(|models| models.last_scored.clone())
+            .map_err(|_| PyRuntimeError::new_err("OCR session poisoned"))
     }
 
     fn text(&self, py: Python<'_>, rgb: &[u8], width: u32, height: u32) -> PyResult<(String, f64)> {
@@ -766,6 +795,61 @@ mod tests {
         let retina = RgbImage::from_fn(360, 54, |_, _| Rgb([10, 20, 30]));
         let prepared = prepare(&retina, Filter::Color, 4);
         assert_eq!((prepared.width(), prepared.height()), (360 * 2 + 40, 54 * 2 + 40));
+        assert!(retry_padded_width(&retina) < 320);
+    }
+
+    fn consensus_excluding_fast(
+        medium: &[Reading],
+        fast: &[Reading],
+        total: u64,
+    ) -> (Option<(Value, f64, String)>, Vec<Reading>) {
+        let accepted = digit_consensus(medium, total);
+        let mut combined = Vec::with_capacity(medium.len() + fast.len());
+        combined.extend(
+            medium
+                .iter()
+                .map(|r| Reading { raw: r.raw.clone(), confidence: r.confidence, value: r.value }),
+        );
+        combined.extend(
+            fast.iter()
+                .map(|r| Reading { raw: r.raw.clone(), confidence: r.confidence, value: r.value }),
+        );
+        (accepted, combined)
+    }
+
+    #[test]
+    fn fast_readings_neither_trigger_nor_veto_medium_digit_consensus() {
+        let total = 621_848_316;
+        let medium = vec![
+            Reading {
+                raw: "EXP 338192007 [54.38%".into(),
+                confidence: 0.93,
+                value: None,
+            },
+            Reading {
+                raw: "EXP 338192007 [54.38%".into(),
+                confidence: 0.93,
+                value: None,
+            },
+        ];
+        let conflicting_fast = vec![Reading {
+            raw: "EXP 338192003 [54.38%".into(),
+            confidence: 0.87,
+            value: None,
+        }];
+        let (accepted, combined) = consensus_excluding_fast(&medium, &conflicting_fast, total);
+        assert_eq!(
+            accepted.as_ref().map(|(v, _, _)| *v),
+            Some((338_192_007, 5438))
+        );
+        // Combined slice would have failed consensus; medium-only must succeed.
+        assert!(digit_consensus(&combined, total).is_none());
+
+        // Fast-only rejected <0.92 reads must not trigger consensus when medium disagrees.
+        let weak_fast = weak_reads(&["EXP 338192007 [54.38%", "EXP 338192007 54.38%"], 0.87);
+        let single_medium = weak_reads(&["garbage"], 0.90);
+        let (accepted_weak, _) = consensus_excluding_fast(&single_medium, &weak_fast, total);
+        assert!(accepted_weak.is_none());
     }
 
     #[test]

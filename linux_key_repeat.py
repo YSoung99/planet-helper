@@ -18,7 +18,8 @@ class ConfiguredRepeater(Repeater):
     def press(self, source, blocked=False, code=E.KEY_A):
         fresh = code in self.states and not self.states[code].held
         accepted = super().press(source, blocked, code)
-        if accepted and fresh:
+        # press() ticks, and a focus loss in that tick releases everything: never inject a key-down then.
+        if accepted and fresh and source in self.states[code].held:
             state = self.states[code]
             # First press remains a normal held key until the configured delay.
             if not state.down: self.key(code, 1)
@@ -81,8 +82,10 @@ class KeyRepeatBridge(QObject):
         self.timer.setInterval(5); self.timer.timeout.connect(self.poll)
         self.last_state = None
 
-    def start(self):
+    def start(self, *, resume_enabled=False):
         self.publish()
+        if resume_enabled:
+            self.set_enabled(True)
 
     def publish(self):
         if self.engine:
@@ -130,16 +133,17 @@ class KeyRepeatBridge(QObject):
 
     def release(self):
         self.timer.stop()
-        try:
-            if self.engine: self.engine.stop(disable=True)
-        finally:
-            try:
-                if self.keyboards: self.keyboards.close()
-            finally:
-                if self.output: self.output.close()
-                if self.focus: self.focus.close()
-                if self.lock: self.lock.close()
-                self.engine = self.keyboards = self.output = self.focus = self.lock = None
+        # Each step is independent: one failing close must never leave the X display or lock file open.
+        steps = ((self.engine, lambda engine: engine.stop(disable=True)),
+                 (self.keyboards, lambda keyboards: keyboards.close()),
+                 (self.output, lambda output: output.close()),
+                 (self.focus, lambda focus: focus.close()),
+                 (self.lock, lambda lock: lock.close()))
+        self.engine = self.keyboards = self.output = self.focus = self.lock = None
+        for resource, close in steps:
+            if not resource: continue
+            try: close(resource)
+            except Exception: pass
 
     def configure(self, settings):
         settings = validated_settings(settings)

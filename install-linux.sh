@@ -14,6 +14,7 @@ if [ "${1:-}" = --prepare ]; then
     QT_QPA_PLATFORM=offscreen "$app_dir/.venv/bin/python" -c 'import sys; sys.path.insert(0, sys.argv[1]); import linux_app' "$app_dir"
     exit 0
 fi
+"$app_dir/.venv/bin/python" "$app_dir/linux_updates.py" reset-current "$app_dir"
 mkdir -p "$HOME/.local/bin" "$HOME/.local/share/applications" "$HOME/.local/share/icons"
 install -m 644 "$app_dir/planet-helper-icon.png" "$HOME/.local/share/icons/planet-helper.png"
 cat > "$HOME/.local/bin/planet-helper" <<EOF

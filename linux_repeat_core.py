@@ -19,6 +19,8 @@ MODIFIERS = {E.KEY_LEFTCTRL, E.KEY_RIGHTCTRL, E.KEY_LEFTALT, E.KEY_RIGHTALT,
              E.KEY_LEFTMETA, E.KEY_RIGHTMETA, E.KEY_LEFTSHIFT, E.KEY_RIGHTSHIFT}
 REPEAT_KEYS = {E.KEY_A, E.KEY_ENTER, E.KEY_KPENTER}
 HOLD_DELAY = {E.KEY_ENTER: .200, E.KEY_KPENTER: .200}
+# libX11 keeps calling the installed handler for the whole process, so its libffi closure must never be freed.
+_X11_IGNORE_ERROR = C.CFUNCTYPE(C.c_int, C.c_void_p, C.c_void_p)(lambda *_: 0)
 
 
 @dataclass
@@ -47,11 +49,13 @@ class GameFocus:
             C.POINTER(C.POINTER(C.c_ubyte))]
         x.XFree.argtypes = [C.c_void_p]
         x.XCloseDisplay.argtypes = [C.c_void_p]
-        self.error_handler = C.CFUNCTYPE(C.c_int, C.c_void_p, C.c_void_p)(lambda *_: 0)
         x.XSetErrorHandler.argtypes = [C.c_void_p]
-        x.XSetErrorHandler(self.error_handler)
+        x.XSetErrorHandler.restype = C.c_void_p
+        self._previous_error_handler = x.XSetErrorHandler(_X11_IGNORE_ERROR)
         self.display = x.XOpenDisplay(None)
         if not self.display:
+            x.XSetErrorHandler(self._previous_error_handler)
+            self._previous_error_handler = None
             raise RuntimeError('게임 창을 확인할 수 없습니다. DISPLAY 설정을 확인해 주세요.')
         self.root = x.XDefaultRootWindow(self.display)
         self.active_atom = x.XInternAtom(self.display, b'_NET_ACTIVE_WINDOW', 0)
@@ -86,6 +90,9 @@ class GameFocus:
         if self.display:
             self.x.XCloseDisplay(self.display)
             self.display = None
+        if getattr(self, '_previous_error_handler', None) is not None:
+            self.x.XSetErrorHandler(self._previous_error_handler)
+            self._previous_error_handler = None
 
 
 class Repeater:
@@ -144,7 +151,7 @@ class Repeater:
                 self.key(code, 1)
         self.message = '손을 뗀 키는 바로 멈춰요'
         self.tick()
-        return True
+        return source in state.held
 
     def release(self, source, code=None):
         for key, state in self.states.items():

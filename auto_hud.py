@@ -93,12 +93,16 @@ def recognize(engine, image, scale=3):
     return ''.join(texts).strip(), min(scores) if len(scores) else 0
 
 
-def _retry_level_ocr(engine, masked_anchor, masked_digits, digits):
+_LV_PREFIX_RE = re.compile(r'^\s*L\s*V(?:[.:\s]|(?=[1-9]))', re.I)
+_LV_FULL_RE = re.compile(r'\s*L\s*V(?:[.:\s]+|\s*)([1-9](?:\s*\d){0,2})\s*', re.I)
+
+
+def _retry_level_ocr(engine, masked_anchor, masked_digits, digits, *, label_reading=None):
     """Require unanimous high-confidence LV anchor, masked digits, and 4x scaled digits."""
-    label, label_score = recognize(engine, masked_anchor)
+    label, label_score = recognize(engine, masked_anchor) if label_reading is None else label_reading
     masked, masked_score = recognize(engine, masked_digits)
     scaled, scaled_score = recognize(engine, digits, scale=4)
-    match = re.fullmatch(r'\s*L\s*V[.:\s]+([1-9](?:\s*\d){0,2})\s*', label, re.I)
+    match = _LV_FULL_RE.fullmatch(label)
     if match and min(label_score, masked_score, scaled_score) >= .90:
         level = ''.join(match[1].split())
         if level == ''.join(masked.split()) == ''.join(scaled.split()):
@@ -106,15 +110,22 @@ def _retry_level_ocr(engine, masked_anchor, masked_digits, digits):
     return None
 
 
-def classic_level_fallback(engine, anchor, digits):
+def _mask_level_anchor(anchor, kind):
+    """Isolate level glyph foreground pixels for retry OCR."""
+    if kind == 'orange':
+        return Image.fromarray((np.asarray(anchor).min(axis=2) > 185).astype('uint8')*255)
+    return yellow_glyphs(anchor)
+
+
+def classic_level_fallback(engine, anchor, digits, *, label_reading=None):
     """Retry low-confidence classic HUD digits with the orange plates removed."""
-    anchor_pixels = np.asarray(anchor).min(axis=2)
     digit_pixels = np.asarray(digits).min(axis=2)
     return _retry_level_ocr(
         engine,
-        Image.fromarray((anchor_pixels > 185).astype('uint8')*255),
+        None if label_reading is not None else _mask_level_anchor(anchor, 'orange'),
         Image.fromarray((digit_pixels > 210).astype('uint8')*255),
         digits,
+        label_reading=label_reading,
     )
 
 
@@ -126,9 +137,15 @@ def yellow_glyphs(image):
     return Image.fromarray(np.where(keep, rg, 0).astype('uint8'))
 
 
-def new_level_fallback(engine, anchor, digits):
+def new_level_fallback(engine, anchor, digits, *, label_reading=None):
     """Retry new-UI yellow HUD digits when hard binarization clips antialiased strokes."""
-    return _retry_level_ocr(engine, yellow_glyphs(anchor), yellow_glyphs(digits), digits)
+    return _retry_level_ocr(
+        engine,
+        None if label_reading is not None else _mask_level_anchor(anchor, 'yellow'),
+        yellow_glyphs(digits),
+        digits,
+        label_reading=label_reading,
+    )
 
 
 def color_groups(image, kind):
@@ -182,9 +199,24 @@ class HudLocator:
                               min(w, right+2), min(h, bottom+3))
                 anchor = image.crop(anchor_box).convert('RGB')
                 anchored, anchor_score = recognize(self.engine, anchor)
-                if not re.match(r'^\s*L\s*V[.:\s]', anchored, re.I):
-                    continue
                 box = (max(0, x-2), max(0, y-2), min(w, right+2), min(h, bottom+2))
+                if not _LV_PREFIX_RE.match(anchored):
+                    lv_width = max(0, x - anchor_box[0])
+                    if lv_width < 4:
+                        continue
+                    masked_anchor = _mask_level_anchor(anchor, kind)
+                    if int((np.asarray(masked_anchor)[:, :lv_width] > 80).sum()) < 8:
+                        continue
+                    label, label_score = recognize(self.engine, masked_anchor)
+                    if label_score < .90 or not _LV_FULL_RE.fullmatch(label):
+                        continue
+                    digits = image.crop(box).convert('RGB')
+                    level = (classic_level_fallback if kind == 'orange' else new_level_fallback)(
+                        self.engine, anchor, digits, label_reading=(label, label_score))
+                    if level in tracker.EXP_TABLE:
+                        levels.append((level, normalized(box, image.size),
+                                       'classic' if kind == 'orange' else 'new'))
+                    continue
                 digits = image.crop(box).convert('RGB')
                 a = np.asarray(digits)
                 if kind == 'orange':
@@ -199,7 +231,7 @@ class HudLocator:
                                 and int(raw) in tracker.EXP_TABLE)
                 # The wider crop can corroborate a crisp digit reading when
                 # one of the two digit-only variants falls below the cutoff.
-                match = re.fullmatch(r'\s*L\s*V[.:\s]+([1-9](?:\s*\d){0,2})\s*', anchored, re.I)
+                match = _LV_FULL_RE.fullmatch(anchored)
                 anchored_level = ''.join(match[1].split()) if match else None
                 if (anchor_score >= .90 and anchored_level and len(votes) == 1
                         and all(raw == anchored_level for raw, _ in readings)):

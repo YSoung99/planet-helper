@@ -697,6 +697,59 @@ class SessionMeso:
         self.source = self.last_seen = self.opening = None
         self.source_changed = False
 
+    _SCALAR_FIELDS = ('start', 'end', 'readings', 'trade', 'complete', 'legacy', 'start_active', 'end_active',
+                      'seeded', 'source', 'last_seen', 'opening', 'source_changed')
+
+    def snapshot(self):
+        """Copy every mutable field so a failed final save can put the balance back exactly."""
+        snap = {name: getattr(self, name) for name in self._SCALAR_FIELDS}
+        snap.update(
+            large_changes=list(self.large_changes),
+            large_change_times=list(self.large_change_times),
+            large_change_details=[dict(d) if isinstance(d, dict) else d for d in self.large_change_details],
+            marked=set(self.marked),
+            checkpoints=[tuple(pt) for pt in self.checkpoints],
+        )
+        return snap
+
+    def restore(self, snap):
+        for name in self._SCALAR_FIELDS:
+            setattr(self, name, snap[name])
+        self.large_changes = list(snap['large_changes'])
+        self.large_change_times = list(snap['large_change_times'])
+        self.large_change_details = [dict(d) if isinstance(d, dict) else d for d in snap['large_change_details']]
+        self.marked = set(snap['marked'])
+        self.checkpoints = [tuple(pt) for pt in snap['checkpoints']]
+
+    def trim_after_active(self, max_active):
+        """Drop the flat stretch recorded after ``max_active`` (an AFK auto-end cutoff).
+
+        Kept as observed when the balance reached its final value after the cutoff,
+        because that change really happened. Returns True when anything changed.
+        """
+        if max_active is None or self.end is None:
+            return False
+        cutoff = max(0.0, float(max_active))
+        points = self.checkpoints
+        run_start = len(points)  # first checkpoint of the final run that already shows self.end
+        while run_start > 0 and points[run_start - 1][1] == self.end:
+            run_start -= 1
+        if run_start < len(points):
+            if run_start > 0 and points[run_start][0] > cutoff:
+                return False
+        elif points and points[-1][0] > cutoff:
+            return False
+        kept = points[:run_start + 1] + [pt for pt in points[run_start + 1:] if pt[0] <= cutoff]
+        changed = len(kept) != len(points)
+        self.checkpoints = kept
+        if self.end_active is not None and self.end_active > cutoff:
+            clamped = max(self.start_active, cutoff) if self.start_active is not None else cutoff
+            if self.checkpoints and self.checkpoints[-1][0] < clamped:
+                self.checkpoints.append((clamped, self.end))
+            self.end_active = clamped
+            changed = True
+        return changed
+
     def check_source(self, source):
         if self.source is None:
             return not self.source_changed
@@ -804,7 +857,12 @@ class SessionMeso:
             self.readings == 1 and self.start_active is not None and active_seconds is not None
             and active_seconds - self.start_active >= CONTINUOUS_CONFIRM_SECONDS
         )
-        changed = (self.start is None or value != self.end or opening != self.opening
+        opening_changed = opening != self.opening
+        if (opening_changed and self.readings == 1 and value == self.end and active_seconds is not None
+                and self.start_active is not None and active_seconds <= self.start_active):
+            # An inventory that was already open at the seed is not a second confirmed reading.
+            opening_changed = False
+        changed = (self.start is None or value != self.end or opening_changed
                    or continuous_ready)
         if changed:
             self.observe(value, threshold, active_seconds=active_seconds, when=when)
@@ -848,8 +906,10 @@ class SessionMeso:
         return total
 
     def measured_seconds(self, fallback_active=None):
-        if self.start_active is not None and self.end_active is not None and self.end_active > self.start_active:
-            return self.end_active - self.start_active
+        if self.start_active is not None and self.end_active is not None:
+            if self.end_active > self.start_active:
+                return self.end_active - self.start_active
+            return None
         if fallback_active is not None and fallback_active > 0:
             return float(fallback_active)
         return None

@@ -31,6 +31,7 @@ restore() {
         /bin/mv "$stage/current.app" "$app"
     fi
     if [ -d "$stage/previous.app" ]; then /bin/mv "$stage/previous.app" "$backup"; fi
+    /bin/rm -rf "$stage"
     restart "$app"
 }
 # A pinned Dock icon remembers the bundle itself, so it follows the old app into the backup slot.

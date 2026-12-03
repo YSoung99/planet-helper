@@ -1,5 +1,7 @@
 """Python adapter for the optional cross-platform Rust recognizer (Linux & macOS)."""
+import hashlib
 from importlib.util import find_spec, module_from_spec, spec_from_file_location
+import json
 import os
 from pathlib import Path
 import sys
@@ -7,15 +9,35 @@ import threading
 from types import SimpleNamespace
 
 
+def _rejected_ocr_sha256(resources):
+    try:
+        data = json.loads((Path(resources) / '.planet-ocr-rejected.json').read_text(encoding='utf-8'))
+        digest = data.get('sha256') if isinstance(data, dict) else None
+        return digest if isinstance(digest, str) and digest else None
+    except (OSError, ValueError):
+        return None
+
+
+def _file_sha256(path):
+    digest = hashlib.sha256()
+    with Path(path).open('rb') as stream:
+        for chunk in iter(lambda: stream.read(65536), b''):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
 def _extension_candidates(resources):
     """Search the release folder, persistent install root, data dir, and PyInstaller bundle dirs."""
     roots = [Path(resources)]
-    install_root = os.environ.get('PLANET_HELPER_INSTALL_ROOT')
-    if install_root:
-        roots.append(Path(install_root))
-    data_dir = os.environ.get('PLANET_EXP_DATA_DIR')
-    if data_dir:
-        roots.append(Path(data_dir))
+    skip_root = os.environ.get('PLANET_HELPER_SKIP_ROOT_OCR') == '1'
+    rejected_sha256 = _rejected_ocr_sha256(resources)
+    if not skip_root:
+        install_root = os.environ.get('PLANET_HELPER_INSTALL_ROOT')
+        if install_root:
+            roots.append(Path(install_root))
+        data_dir = os.environ.get('PLANET_EXP_DATA_DIR')
+        if data_dir:
+            roots.append(Path(data_dir))
     if getattr(sys, 'frozen', False):
         exe_dir = Path(sys.executable).resolve().parent
         roots.extend((exe_dir, exe_dir.parent / 'Frameworks'))
@@ -26,12 +48,17 @@ def _extension_candidates(resources):
             continue
         seen.add(resolved)
         exact = root / '_planet_ocr.so'
-        if exact.is_file():
-            yield exact
-        else:
-            for candidate in sorted(root.glob('_planet_ocr*.so')):
-                if candidate.is_file():
-                    yield candidate
+        candidates = [exact] if exact.is_file() else [
+            candidate for candidate in sorted(root.glob('_planet_ocr*.so')) if candidate.is_file()
+        ]
+        for candidate in candidates:
+            if rejected_sha256 is not None:
+                try:
+                    if _file_sha256(candidate) == rejected_sha256:
+                        continue
+                except OSError:
+                    continue
+            yield candidate
 
 
 def _load_recognizer_class(resources):
@@ -122,6 +149,15 @@ class NativeOcr:
     def __init__(self, recognizer):
         self.recognizer = recognizer
         self.lock = threading.RLock()
+        self._local = threading.local()
+
+    @property
+    def last_scored_readings(self):
+        return getattr(self._local, 'last_scored_readings', None)
+
+    @last_scored_readings.setter
+    def last_scored_readings(self, value):
+        self._local.last_scored_readings = value
 
     def __call__(self, rgb):
         height, width, _ = rgb.shape
@@ -132,9 +168,13 @@ class NativeOcr:
     def read_exp(self, rgb, total, *, allow_fast=True):
         with self.lock:
             try:
-                return self.recognizer.experience(rgb.tobytes(), rgb.width, rgb.height, total, allow_fast)
+                result = self.recognizer.experience(rgb.tobytes(), rgb.width, rgb.height, total, allow_fast)
             except TypeError:
                 # An older extension cannot promise a medium-only reading.
                 if not allow_fast:
                     raise
-                return self.recognizer.experience(rgb.tobytes(), rgb.width, rgb.height, total)
+                result = self.recognizer.experience(rgb.tobytes(), rgb.width, rgb.height, total)
+            getter = getattr(self.recognizer, 'last_scored_readings', None)
+            scored = getter() if callable(getter) else None
+            self.last_scored_readings = scored if isinstance(scored, list) else None
+            return result

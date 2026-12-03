@@ -7,6 +7,7 @@ applies to both apps.
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 import ctypes
+import inspect
 import json
 import math
 import queue
@@ -298,6 +299,18 @@ class WindowSelection(QDialog):
         layout.addWidget(self.image_view)
         self.setFixedSize(self.sizeHint())
         self.move(available.center()-self.rect().center())
+        self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
+        self.finished.connect(self.release_image)
+
+    def release_image(self, *_):
+        """Drop the full game screenshot as soon as the selection closes."""
+        self.image = None
+        if getattr(self, 'image_view', None) is not None:
+            self.image_view.pixmap = QPixmap()
+
+    def closeEvent(self, event):
+        self.release_image()
+        super().closeEvent(event)
 
 
 class SharedController(MenuAndSettingsMixin, MesoAndProbesMixin, JevMixin, tracker.MeasurementCore):
@@ -507,9 +520,21 @@ class SharedController(MenuAndSettingsMixin, MesoAndProbesMixin, JevMixin, track
         self.timer = QTimer(); self.timer.timeout.connect(self.poll); self.timer.start(200)
         repeat_requested = start_worker if start_repeat is None else start_repeat
         if repeat_requested:
-            QTimer.singleShot(0, self.key_repeat.start)
-            if resume_repeat:
-                QTimer.singleShot(0, lambda: self.key_repeat.set_enabled(True))
+            def _start_repeat():
+                # The helper arms itself only after its first status, so an async start cannot drop the resume.
+                try:
+                    params = inspect.signature(self.key_repeat.start).parameters
+                except (ValueError, TypeError):
+                    params = {}
+                supports_resume = ('resume_enabled' in params
+                                   or any(param.kind == inspect.Parameter.VAR_KEYWORD for param in params.values()))
+                if supports_resume:
+                    self.key_repeat.start(resume_enabled=resume_repeat)
+                else:
+                    self.key_repeat.start()
+                    if resume_repeat:
+                        self.key_repeat.set_enabled(True)
+            QTimer.singleShot(0, _start_repeat)
         if start_worker: threading.Thread(target=self.worker, daemon=True).start()
 
     def _monotonic(self):
@@ -613,16 +638,15 @@ class SharedController(MenuAndSettingsMixin, MesoAndProbesMixin, JevMixin, track
 
     def update_rate_display(self, now):
         session = self.session
-        gap = int(session.gap_seconds(now))
         last = session.samples[-1] if session.samples else None
         age = (session.ended if session.ended is not None else now) - last[0] if last else 0
-        inputs = (session.session_id, last, session.ended, age > 6, session.level, gap, session.blocked)
+        inputs = (session.session_id, last, session.ended, age > 6, session.level, session.blocked)
         if inputs == self.rate_inputs_key:
             return
         self.rate_inputs_key = inputs
         rate = session.rate_estimate(now)
         key = (session.session_id, int(rate['duration']//10), rate['status'], rate['recent_status'],
-               session.ended is not None, rate['age'] > 6, session.level, gap, rate['gap_gain'], session.blocked)
+               session.ended is not None, rate['age'] > 6, session.level, session.blocked)
         if key == self.rate_display_key:
             return
         self.rate_display_key = key
@@ -652,8 +676,6 @@ class SharedController(MenuAndSettingsMixin, MesoAndProbesMixin, JevMixin, track
         else:
             average = recent = '—'
             info = '평균은 60초 관측 후 표시 · 10초마다 갱신'
-        if gap:
-            info += f" · 공백 {gap//60}:{gap%60:02d} / {rate['gap_gain']:,.0f} EXP 제외"
         if self.session.blocked:
             info = '감소 충돌로 정지 · 총량/평균 확인 필요 · '+info
         set_exp_stat(self.minute_label, average, info)
@@ -790,6 +812,8 @@ class SharedController(MenuAndSettingsMixin, MesoAndProbesMixin, JevMixin, track
         if token != self.selection_generation or self.stop.is_set(): return
         dialog = WindowSelection(self,image,mode=getattr(self,'selection_mode','exp'))
         self.overlays.append(dialog)
+        dialog.finished.connect(lambda *_: self._discard_overlay(dialog))
+        dialog.destroyed.connect(lambda *_: self._discard_overlay(dialog))
         dialog.show(); self.native_overlay(dialog,4); dialog.raise_(); dialog.activateWindow()
 
     def selection_failed(self,token,error):
@@ -944,7 +968,8 @@ class SharedController(MenuAndSettingsMixin, MesoAndProbesMixin, JevMixin, track
                     and (session.samples[-1][0] - session.last_gain_at >= self.AUTO_END_SECONDS
                          or now - session.samples[-1][0] >= self.AUTO_END_SECONDS)):
                 reason = f'경험치 {int(self.AUTO_END_SECONDS//60)}분 정지 · 자동 종료'
-                if self.finish_measurement(reason):
+                cutoff = max(session.started, session.last_gain_at)
+                if self.finish_measurement(reason, ended_at=cutoff, trim_trailing=True):
                     self.status.set(reason+' · 다시 오르면 새 측정')
             return
         buffer = self.recent_exp
@@ -973,17 +998,30 @@ class SharedController(MenuAndSettingsMixin, MesoAndProbesMixin, JevMixin, track
             self.generation += 1
         self.save_config()
 
-    def finish_measurement(self, reason):
+    def finish_measurement(self, reason, *, ended_at=None, trim_trailing=False):
+        meso_finish = None
         if self.running and not self.session.restored and hasattr(self, 'meso_results'):
             now = time.monotonic()
+            meso_finish = now, self.session.meso.snapshot(), self.session.meso_dirty
             self.apply_meso_results(now, finishing=True)
+            if trim_trailing and ended_at is not None and self.session.started is not None:
+                if self.session.meso.trim_after_active(max(0.0, ended_at - self.session.started)):
+                    self.session.meso_dirty = True
             self.session.meso.finish(self.meso_source, now)
-            self.update_meso_display(now)
         had_record = bool(self.session.rows) and not self.session.restored and self.session.ended is None
-        if not super().finish_measurement(reason):
+        saved = super().finish_measurement(reason, ended_at=ended_at, trim_trailing=trim_trailing)
+        if meso_finish is not None:
+            now, meso_snap, prev_meso_dirty = meso_finish
+            if not saved:
+                self.session.meso.restore(meso_snap)
+                self.session.meso_dirty = prev_meso_dirty
+            self.update_meso_display(now)
+        if not saved:
             return False
         self.recent_start_source = None
         self.recent_exp.clear()
+        if hasattr(self, 'jev_frames'):
+            self.jev_frames.clear()
         # Share a finished hunt right away; at app exit a daemon upload could be cut off.
         if had_record and reason != '앱 종료' and getattr(self, 'cloud_remote', None):
             self.start_cloud_sync(push_only=True)
@@ -1008,6 +1046,8 @@ class SharedController(MenuAndSettingsMixin, MesoAndProbesMixin, JevMixin, track
             return
         buffer.clear()
         self.session = session
+        if hasattr(self, 'jev_frames'):
+            self.jev_frames.clear()
         session.meso_start_at = now
         self.seed_meso_from_idle(self.generation, source[0], now)
         self.recent_start_source = source
@@ -1152,10 +1192,18 @@ class SharedController(MenuAndSettingsMixin, MesoAndProbesMixin, JevMixin, track
         self.burning = enabled
         self.save_config()
 
+    def _discard_overlay(self, overlay):
+        self.overlays = [item for item in self.overlays if item is not overlay]
+
     def cancel_selection(self):
         self.selection_generation += 1
-        for overlay in self.overlays: overlay.close()
-        self.overlays = []
+        overlays, self.overlays = self.overlays, []
+        for overlay in overlays:
+            try:
+                overlay.close()
+                overlay.deleteLater()
+            except RuntimeError:
+                pass  # Qt already deleted the closed dialog
 
     def poll(self):
         if self.worker_ready and self.status.get().startswith('인식기 준비 실패'):

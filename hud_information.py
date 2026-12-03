@@ -46,18 +46,15 @@ class HudInformation:
 def build_dialog(controller):
     from PySide6.QtCore import Qt, QTimer
     from PySide6.QtWidgets import QDialog, QFrame, QHBoxLayout, QVBoxLayout, QLabel, QPushButton
+    import liquid_glass
     import tracker
 
+    theme = liquid_glass.dialog_theme(controller)
+    tokens = liquid_glass.get_tokens(theme)
     dialog = QDialog(controller.window)
     dialog.setWindowTitle('인식 정보')
     dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
-    dialog.setStyleSheet("""
-        QDialog { background:#18222f; }
-        QFrame#infoCard { background:#202e3f; border:1px solid #35465b; border-radius:8px; }
-        QLabel { color:#d5e1ee; border:0; background:transparent; }
-        QLabel#infoTitle { color:#eff5fa; font-size:13px; font-weight:700; }
-        QLabel#infoMuted { color:#a8bacd; }
-    """)
+    dialog.setStyleSheet(liquid_glass.build_dialog_stylesheet(theme))
     layout = QVBoxLayout(dialog)
     layout.setContentsMargins(14, 14, 14, 14)
     layout.setSpacing(9)
@@ -83,7 +80,7 @@ def build_dialog(controller):
 
     recognized = section('게임 화면')
     ui = line(recognized)
-    ui.setStyleSheet('color:#b4ead1; font-weight:600;')
+    ui.setStyleSheet(f"color:{tokens['primary_stat']}; font-weight:600;")
     capture = line(recognized)
     live = line(recognized)
     preview = QLabel('판독 이미지 대기')

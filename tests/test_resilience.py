@@ -62,6 +62,31 @@ class ResilienceTests(unittest.TestCase):
             self.assertTrue(config['burning'])
             self.assertTrue(config['jev_enabled'])
 
+    def test_log_error_keeps_multiple_entries_traceback_and_size_bound(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(tracker, 'BASE', Path(folder)):
+            log_path = Path(folder) / 'last-error.log'
+            tracker.log_error('첫 오류', ValueError('no tb'))
+            text = log_path.read_text(encoding='utf-8')
+            self.assertIn('첫 오류: ValueError: no tb', text)
+            self.assertNotIn('NoneType', text)
+
+            try:
+                raise RuntimeError('boom')
+            except RuntimeError as exc:
+                tracker.log_error('둘째 오류', exc)
+            text = log_path.read_text(encoding='utf-8')
+            self.assertIn('첫 오류: ValueError: no tb', text)
+            self.assertIn('둘째 오류: RuntimeError: boom', text)
+            self.assertIn('test_log_error_keeps_multiple_entries_traceback_and_size_bound', text)
+
+            with patch.object(tracker, 'ERROR_LOG_MAX_BYTES', 1000), \
+                    patch.object(tracker, 'ERROR_LOG_KEEP_BYTES', 600):
+                for i in range(30):
+                    tracker.log_error(f'오류 {i}', RuntimeError('x' * 40))
+            self.assertLessEqual(log_path.stat().st_size, 1000)
+            self.assertFalse((Path(folder) / 'last-error.log.tmp').exists())
+            self.assertIn('오류 29: RuntimeError:', log_path.read_text(encoding='utf-8'))
+
 
 if __name__ == '__main__':
     unittest.main()

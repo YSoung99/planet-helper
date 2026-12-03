@@ -112,6 +112,35 @@ DARK_TOKENS = {
     'dialog_bg': '#161c26',
     'field_bg': '#25303d',
     'field_border': '#35465b',
+    'dialog_card_bg': '#1b2330',
+    'dialog_card_border': '#2e3a4a',
+    'dialog_hint': '#9aa8b8',
+    'best_fg': '#e8d9a8',
+    'accent_pos': '#8fe0a8',
+    'table_alt_bg': '#18202b',
+    'table_grid': '#232c38',
+    'table_header_bg': '#25303d',
+    'table_header_fg': '#c6d1dc',
+    'table_selected_bg': '#2d4a63',
+    'seg_bg': '#1f2937',
+    'seg_fg': '#a9b6c6',
+    'seg_checked_bg': '#123b2f',
+    'seg_checked_fg': '#a7f3d0',
+    'seg_checked_border': '#2f8a68',
+    'bar_fill': '#2a4a38',
+    'chart_bg': '#1b2330',
+    'chart_grid': '#2b3542',
+    'chart_axis': '#94a3b8',
+    'chart_line_exp': '#8fe0a8',
+    'chart_dot_exp': '#b4e9c6',
+    'chart_dot_exp_short': '#4f6b5a',
+    'chart_line_meso': '#fde68a',
+    'chart_dot_meso_short': '#7a6f45',
+    'chart_zero': '#5c6f82',
+    'chart_warn': '#f59e0b',
+    'rate_warn': '#e7b86e',
+    'rate_soft_warn': '#d4b87a',
+    'char_inferred': '#94a3b8',
 }
 
 LIGHT_TOKENS = {
@@ -188,6 +217,35 @@ LIGHT_TOKENS = {
     'dialog_bg': '#f6f9fe',
     'field_bg': '#ffffff',
     'field_border': '#c5cfdb',
+    'dialog_card_bg': '#ffffff',
+    'dialog_card_border': '#d5dce6',
+    'dialog_hint': '#475569',
+    'best_fg': '#92400e',
+    'accent_pos': '#047857',
+    'table_alt_bg': '#f3f6fa',
+    'table_grid': '#e2e8f0',
+    'table_header_bg': '#e9eff6',
+    'table_header_fg': '#334155',
+    'table_selected_bg': '#dbeafe',
+    'seg_bg': '#eef2f7',
+    'seg_fg': '#334155',
+    'seg_checked_bg': '#d1fae5',
+    'seg_checked_fg': '#065f46',
+    'seg_checked_border': '#10b981',
+    'bar_fill': '#d1fae5',
+    'chart_bg': '#ffffff',
+    'chart_grid': '#e2e8f0',
+    'chart_axis': '#475569',
+    'chart_line_exp': '#059669',
+    'chart_dot_exp': '#047857',
+    'chart_dot_exp_short': '#6ee7b7',
+    'chart_line_meso': '#b45309',
+    'chart_dot_meso_short': '#d97706',
+    'chart_zero': '#94a3b8',
+    'chart_warn': '#d97706',
+    'rate_warn': '#9a3412',
+    'rate_soft_warn': '#b45309',
+    'char_inferred': '#475569',
 }
 
 def get_tokens(theme):
@@ -484,7 +542,7 @@ def build_stylesheet(theme, *, compact=False):
 
     return f"""
         QWidget {{ color: {t['text_primary']}; font-size: 12px; }}
-        QWidget#panel, QWidget#body, QWidget#summaryCard, QWidget#metricsCard, QWidget#recognitionCard, QWidget#headerPill {{
+        QWidget#panel, QWidget#body, QWidget#summaryCard, QWidget#metricsCard, QWidget#mesoCard, QWidget#recognitionCard, QWidget#headerPill {{
             background: transparent; border: none;
         }}
         QLabel {{ background: transparent; border: none; }}
@@ -619,4 +677,110 @@ def build_stylesheet(theme, *, compact=False):
             border-radius: 6px;
             padding: 3px 6px;
         }}
+    """
+
+
+def dialog_theme(source):
+    """Resolve 'dark' or 'light' from a controller, dialog, parent widget, or explicit theme name."""
+    if isinstance(source, str):
+        return 'light' if source == 'light' else 'dark'
+    current = source
+    for _ in range(8):
+        if current is None:
+            break
+        theme = getattr(current, 'resolved_theme', None)
+        if theme in ('dark', 'light'):
+            return theme
+        controller = getattr(current, 'controller', None)
+        ctrl_theme = getattr(controller, 'resolved_theme', None)
+        if ctrl_theme in ('dark', 'light'):
+            return ctrl_theme
+        parent_fn = getattr(current, 'parentWidget', None)
+        current = parent_fn() if callable(parent_fn) else None
+    return 'dark'
+
+
+def build_dialog_stylesheet(theme):
+    """Build complete QSS for auxiliary dialogs, charts, and tables in dark or light theme."""
+    t = get_tokens('light' if theme == 'light' else 'dark')
+    return f"""
+        QDialog {{ background: {t['dialog_bg']}; color: {t['text_primary']}; }}
+        QLabel {{ color: {t['text_primary']}; border: none; background: transparent; }}
+        QLabel#title {{ color: {t['text_title']}; font-size: 17px; font-weight: 600; }}
+        QLabel#cardTitle, QLabel#hint, QLabel#statName, QLabel#infoMuted {{ color: {t['dialog_hint']}; }}
+        QLabel#statMain {{ color: {t['accent_pos']}; font-size: 22px; font-weight: 600; }}
+        QLabel#stat {{ color: {t['text_title']}; font-size: 16px; font-weight: 600; }}
+        QLabel#statName {{ font-size: 11px; }}
+        QLabel#best {{ color: {t['best_fg']}; }}
+        QLabel#infoTitle {{ color: {t['text_title']}; font-size: 13px; font-weight: 700; }}
+        QFrame#card, QFrame#infoCard {{
+            background: {t['dialog_card_bg']};
+            border: 1px solid {t['dialog_card_border']};
+            border-radius: 10px;
+        }}
+        QCheckBox {{ color: {t['text_primary']}; spacing: 8px; padding: 3px 0; background: transparent; }}
+        QPushButton {{
+            background: {t['field_bg']};
+            color: {t['text_primary']};
+            border: 1px solid {t['field_border']};
+            border-radius: 6px;
+            padding: 5px 12px;
+        }}
+        QPushButton:hover {{ background: {t['btn_hover']}; }}
+        QPushButton:pressed {{ background: {t['btn_pressed']}; }}
+        QPushButton:disabled {{
+            color: {t['text_disabled']};
+            background: {t['btn_disabled_bg']};
+            border-color: {t['btn_disabled_border']};
+        }}
+        QPushButton#seg {{
+            background: {t['seg_bg']};
+            color: {t['seg_fg']};
+            border: 1px solid {t['field_border']};
+            border-radius: 6px;
+            padding: 3px 10px;
+        }}
+        QPushButton#seg:checked {{
+            background: {t['seg_checked_bg']};
+            color: {t['seg_checked_fg']};
+            border-color: {t['seg_checked_border']};
+        }}
+        QLineEdit, QSpinBox, QComboBox, QComboBox QAbstractItemView {{
+            background: {t['field_bg']};
+            color: {t['text_primary']};
+            border: 1px solid {t['field_border']};
+            border-radius: 6px;
+            padding: 4px 8px;
+        }}
+        QTabWidget::pane {{ border: none; border-top: 1px solid {t['table_grid']}; }}
+        QTabBar {{ background: transparent; }}
+        QTabBar::tab {{ background: transparent; color: {t['dialog_hint']}; padding: 7px 16px; border: none; }}
+        QTabBar::tab:selected {{ color: {t['text_title']}; border-bottom: 2px solid {t['accent_pos']}; }}
+        QTableWidget {{
+            background: {t['dialog_card_bg']};
+            alternate-background-color: {t['table_alt_bg']};
+            color: {t['text_primary']};
+            gridline-color: {t['table_grid']};
+            border: 1px solid {t['dialog_card_border']};
+            border-radius: 10px;
+        }}
+        QTableWidget::item {{ padding: 4px 6px; }}
+        QTableWidget::item:selected {{ background: {t['table_selected_bg']}; color: {t['text_title']}; }}
+        QHeaderView::section {{
+            background: {t['table_header_bg']};
+            color: {t['table_header_fg']};
+            border: none;
+            padding: 6px;
+        }}
+        QMenu {{
+            background: {t['menu_bg']};
+            color: {t['menu_fg']};
+            border: 1px solid {t['menu_border']};
+            border-radius: 8px;
+            padding: 5px;
+        }}
+        QMenu::item {{ padding: 6px 26px 6px 22px; border-radius: 5px; }}
+        QMenu::item:selected {{ background: {t['menu_selected_bg']}; color: {t['menu_selected_fg']}; }}
+        QMenu::item:disabled {{ color: {t['menu_disabled']}; }}
+        QMenu::separator {{ height: 1px; background: {t['menu_sep']}; margin: 4px 8px; }}
     """

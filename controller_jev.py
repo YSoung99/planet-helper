@@ -25,6 +25,8 @@ class JevMixin:
     def toggle_jev(self, enabled):
         self.jev_enabled = enabled
         self.jev_revision += 1
+        if not enabled and hasattr(self, 'jev_frames'):
+            self.jev_frames.clear()
         self.jev_status_session = None
         if getattr(self, 'potion_reader', None) is not None:
             self.potion_reader._cache.clear()
@@ -34,6 +36,8 @@ class JevMixin:
 
     def set_jev_full_screen(self, enabled):
         self.jev_full_screen = bool(enabled)
+        if not enabled and hasattr(self, 'jev_frames'):
+            self.jev_frames.clear()
         self.update_jev_button()
         self.save_config()
 
@@ -144,6 +148,8 @@ class JevMixin:
 
     def jev_nickname(self, frame, level_roi, style, key):
         """Worker thread: a known character name JEV recognised in the nickname line, or None."""
+        if not self.jev_enabled:
+            return None
         found, name = self.jev_arbiter.answer(('nick', key))
         if found:
             return name
@@ -159,9 +165,17 @@ class JevMixin:
 
     BUFF_ACTIVE_TTL = 30.0  # never smear a single JEV 'active' answer across a whole 2-minute bucket
 
-    def jev_buff_readings(self, frame, stamp, readings):
-        """Worker thread: settle 'unknown' buff readings with one batched JEV look per period."""
+    def jev_buff_readings(self, frame, stamp, readings, *, scope=None):
+        """Worker thread: settle 'unknown' buff readings with one batched JEV look per period.
+
+        Answers are kept per ``scope`` (measurement, window, template revision) so a verdict
+        about one hunt or one set of registered icons is never reused for another.
+        """
         readings = dict(readings)
+        if not self.jev_enabled:
+            return readings
+        if scope is None:
+            scope = (getattr(self, 'generation', None), getattr(self, 'buff_revision', 0))
         bucket = int(stamp // jev_assist.BUFF_SECONDS)
         answered_at = getattr(self, '_jev_buff_answered', None)
         if answered_at is None:
@@ -169,13 +183,13 @@ class JevMixin:
             self._jev_buff_answered = answered_at
         pending = []
         batch_candidates = dict.fromkeys([
-            ('buff-batch', tuple(sorted(k for k, v in readings.items() if v != 'unregistered')), bucket),
-            ('buff-batch', tuple(sorted(exp_buffs.LABELS)), bucket),
+            ('buff-batch', scope, tuple(sorted(k for k, v in readings.items() if v != 'unregistered')), bucket),
+            ('buff-batch', scope, tuple(sorted(exp_buffs.LABELS)), bucket),
         ])
         for kind, value in readings.items():
             if value != 'unknown':
                 continue
-            question = ('buff', kind, bucket)
+            question = ('buff', scope, kind, bucket)
             found, verdict = self.jev_arbiter.answer(question)
             if found:
                 when = answered_at.setdefault(question, stamp)
@@ -202,7 +216,7 @@ class JevMixin:
             return readings
         # Batch multiple simultaneous unknown buffs into a single HTTP request when possible.
         if len(pending) > 1:
-            batch_key = ('buff-batch', tuple(sorted(pending)), bucket)
+            batch_key = ('buff-batch', scope, tuple(sorted(pending)), bucket)
             found, verdicts = self.jev_arbiter.answer(batch_key)
             if found:
                 when = answered_at.setdefault(batch_key, stamp)
@@ -227,7 +241,7 @@ class JevMixin:
             self.jev_arbiter.submit(batch_key, ask_batch, label='버프 확인', priority=0)
             return readings
         kind = pending[0]
-        question = ('buff', kind, bucket)
+        question = ('buff', scope, kind, bucket)
         corner = exp_buffs.buff_corner(frame)
 
         def ask(kind=kind, corner=corner):
@@ -271,17 +285,21 @@ class JevMixin:
         if asked is not None:
             found, answer = self.jev_arbiter.answer(asked)
             if not found:
-                return
-            if answer not in (None, 'closed'):
-                if hint_misses < 2:
-                    reader.hint = jev_assist.quadrant_region(answer)
-                    self.meso_inventory_closed = False
-                    self.meso_missing = (source, since, asked, asked_at, hint_misses + 1)
+                if self.jev_arbiter.is_busy(asked):
                     return
-                reader.hint = None
-            self.meso_inventory_closed = answer == 'closed'
-            if stamp - asked_at < jev_assist.MESO_CLOSED_SECONDS:
-                return
+                # Not answered and not in flight: it could not be sent (jev.Unavailable), so ask
+                # again once the arbiter's cooldown allows instead of waiting on it forever.
+            else:
+                if answer not in (None, 'closed'):
+                    if hint_misses < 2:
+                        reader.hint = jev_assist.quadrant_region(answer)
+                        self.meso_inventory_closed = False
+                        self.meso_missing = (source, since, asked, asked_at, hint_misses + 1)
+                        return
+                    reader.hint = None
+                self.meso_inventory_closed = answer == 'closed'
+                if stamp - asked_at < jev_assist.MESO_CLOSED_SECONDS:
+                    return
         elif stamp - since < jev_assist.MESO_MISSING_SECONDS:
             return
         question = ('inventory', source, stamp)
@@ -303,7 +321,7 @@ class JevMixin:
         local = self._local_change_hint(change)
         if local is not None:
             return local
-        if not self.jev_enabled or self.session.started is None:
+        if not self.jev_enabled or not getattr(self, 'jev_full_screen', True) or self.session.started is None:
             return None
         question = ('change', self.session.session_id, change['minute'])
         found, tag = self.jev_arbiter.answer(question)
@@ -326,7 +344,7 @@ class JevMixin:
             change_stamp = stamps.get((self.session.session_id, index)) if stamps else None
             if change_stamp is not None and self.session.potions.has_restock_near(change_stamp, window=60.0):
                 return '물약 구매'
-        if not self.jev_enabled:
+        if not self.jev_enabled or not getattr(self, 'jev_full_screen', True):
             return None
         question = ('meso_change', self.session.session_id, index)
         found, verdict = self.jev_arbiter.answer(question)

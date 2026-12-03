@@ -5,6 +5,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 import exp_buffs
+import liquid_glass
 import tracker
 
 MEMO_FILE = 'memos.json'
@@ -138,12 +139,11 @@ def classify_meso_dialog(parent, balance, *, title='큰 메소 변동 분류', s
 
     suggestions = suggestions or {}
     precheck = set(precheck or ())
+    theme = liquid_glass.dialog_theme(parent)
+    tokens = liquid_glass.get_tokens(theme)
     dialog = QDialog(parent)
     dialog.setWindowTitle(title)
-    dialog.setStyleSheet(
-        'QDialog { background:#151b24; color:#e8f0f6; } '
-        'QLabel { color:#d5dee8; } QCheckBox { color:#e8f0f6; spacing:8px; padding:3px 0; }'
-    )
+    dialog.setStyleSheet(liquid_glass.build_dialog_stylesheet(theme))
     layout = QVBoxLayout(dialog)
     layout.setContentsMargins(16, 14, 16, 14)
     layout.setSpacing(8)
@@ -162,7 +162,7 @@ def classify_meso_dialog(parent, balance, *, title='큰 메소 변동 분류', s
         boxes.append(box)
 
     preview = QLabel()
-    preview.setStyleSheet('color:#a7f3d0; font-weight:600; padding-top:4px;')
+    preview.setStyleSheet(f"color:{tokens['accent_pos']}; font-weight:600; padding-top:4px;")
     layout.addWidget(preview)
 
     def refresh_preview():
@@ -590,13 +590,15 @@ def comparable(rows):
             and (not row['blocked'] or row.get('blocked_ack') or is_small_decrease_conflict(row)))
 
 
-def build_chart(rows, mode='exp'):
+def build_chart(rows, mode='exp', *, theme='dark'):
     """Per-minute EXP or hourly meso efficiency over time; hover a point for its details."""
     from PySide6.QtCore import Qt, QPointF, QRectF
     from PySide6.QtGui import QColor, QPainter, QPen, QPainterPath
     from PySide6.QtWidgets import QWidget, QToolTip
     import meso as meso_mod
     from qt_controller import short_exp
+
+    tokens = liquid_glass.get_tokens(theme)
 
     class EfficiencyChart(QWidget):
         LEFT, RIGHT, TOP, BOTTOM = 58, 12, 14, 24
@@ -647,31 +649,31 @@ def build_chart(rows, mode='exp'):
         def paintEvent(self, event):
             painter = QPainter(self); painter.setRenderHint(QPainter.RenderHint.Antialiasing)
             area, (low, high) = self.plot(), self.scale()
-            painter.fillRect(self.rect(), QColor('#1b2330'))
-            painter.setPen(QColor('#84919f'))
+            painter.fillRect(self.rect(), QColor(tokens['chart_bg']))
+            painter.setPen(QColor(tokens['chart_axis']))
             for step in range(5):
                 value = low+(high-low)*step/4; y = area.bottom()-area.height()*step/4
-                painter.setPen(QPen(QColor('#2b3542'), 1)); painter.drawLine(QPointF(area.left(), y), QPointF(area.right(), y))
-                painter.setPen(QColor('#84919f'))
+                painter.setPen(QPen(QColor(tokens['chart_grid']), 1)); painter.drawLine(QPointF(area.left(), y), QPointF(area.right(), y))
+                painter.setPen(QColor(tokens['chart_axis']))
                 painter.drawText(QRectF(0, y-8, self.LEFT-6, 16), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, self._fmt_axis(value))
             if not self.points:
                 empty_msg = '메소 확인 기록 없음' if self.chart_mode == 'meso' else '기록 없음'
                 painter.drawText(area, Qt.AlignmentFlag.AlignCenter, empty_msg); return
             if self.chart_mode == 'meso' and low < 0 < high:
                 zero_y = self.position(0, 0).y()
-                painter.setPen(QPen(QColor('#5c6f82'), 1))
+                painter.setPen(QPen(QColor(tokens['chart_zero']), 1))
                 painter.drawLine(QPointF(area.left(), zero_y), QPointF(area.right(), zero_y))
             previous, last_label = None, -1e9
             for index, row in enumerate(self.points):  # level changes and date labels
                 x = self.position(index, 0).x()
                 if previous is not None and row['level'] != previous and x-last_label >= 56:
-                    painter.setPen(QPen(QColor('#3d4b5a'), 1, Qt.PenStyle.DotLine))
+                    painter.setPen(QPen(QColor(tokens['chart_zero']), 1, Qt.PenStyle.DotLine))
                     painter.drawLine(QPointF(x, area.top()), QPointF(x, area.bottom()))
-                    painter.setPen(QColor('#9aa8b6')); painter.drawText(QPointF(x+3, area.top()+10), f'Lv.{row["level"]}')
+                    painter.setPen(QColor(tokens['chart_axis'])); painter.drawText(QPointF(x+3, area.top()+10), f'Lv.{row["level"]}')
                     last_label = x
                 previous = row['level']
             labels = {0, len(self.points)-1, len(self.points)//2}
-            painter.setPen(QColor('#84919f'))
+            painter.setPen(QColor(tokens['chart_axis']))
             for index in sorted(labels):
                 row = self.points[index]
                 if row['started']:
@@ -682,10 +684,12 @@ def build_chart(rows, mode='exp'):
                     painter.drawText(box[0], box[1], row['started'].strftime('%m/%d'))
             if self.average:
                 y = self.position(0, self.average).y()
-                painter.setPen(QPen(QColor('#e8d9a8'), 1, Qt.PenStyle.DashLine))
+                painter.setPen(QPen(QColor(tokens['best_fg']), 1, Qt.PenStyle.DashLine))
                 painter.drawLine(QPointF(area.left(), y), QPointF(area.right(), y))
                 label = QRectF(area.left()+4, max(area.top(), y-17), 160, 15)
-                painter.fillRect(label, QColor(27, 35, 48, 220))
+                pill_bg = QColor(tokens['chart_bg'])
+                pill_bg.setAlpha(220)
+                painter.fillRect(label, pill_bg)
                 avg_text = (f'평균 시급 {meso_mod.format_short(self.average)}' if self.chart_mode == 'meso'
                             else f'전체 평균 {self.average:,.0f}')
                 painter.drawText(label, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, avg_text)
@@ -693,16 +697,16 @@ def build_chart(rows, mode='exp'):
             for index, row in enumerate(self.points):
                 point = self.position(index, self._val(row))
                 path.moveTo(point) if index == 0 else path.lineTo(point)
-            line_color = QColor('#fde68a') if self.chart_mode == 'meso' else QColor('#8fe0a8')
+            line_color = QColor(tokens['chart_line_meso'] if self.chart_mode == 'meso' else tokens['chart_line_exp'])
             painter.setPen(QPen(line_color, 2)); painter.drawPath(path)
             for index, row in enumerate(self.points):
                 val = self._val(row)
                 point = self.position(index, val)
                 short = (row.get('meso_seconds') or row['active']) < 300
                 if self.chart_mode == 'meso':
-                    dot = QColor('#f59e0b' if val < 0 else '#7a6f45' if short else '#fde68a')
+                    dot = QColor(tokens['chart_warn'] if val < 0 else tokens['chart_dot_meso_short'] if short else tokens['chart_line_meso'])
                 else:
-                    dot = QColor('#4f6b5a' if short else '#b4e9c6')
+                    dot = QColor(tokens['chart_dot_exp_short'] if short else tokens['chart_dot_exp'])
                 painter.setBrush(dot); painter.setPen(Qt.PenStyle.NoPen)
                 painter.drawEllipse(point, 3 if short else 4, 3 if short else 4)
 
@@ -736,12 +740,6 @@ def change_text(changes):
                       + (f" ({c['tag']})" if c.get('tag') else '') for c in changes) or '—'
 
 
-def ratio(row):
-    """Share of the measured time spent hunting (EXP rising), in percent."""
-    total = row['active']+row['idle']
-    return row['active']*100/total if total else 0.0
-
-
 def clock(seconds):
     seconds = int(seconds)
     if seconds >= 3600:
@@ -766,31 +764,15 @@ def buff_cell(intervals):
     return ' · '.join(labels) or '—', '\n'.join(lines)
 
 
-STYLE = '''
-QDialog {background:#151b24;} QLabel {color:#d5dee8;}
-QFrame#card {background:#1b2330; border-radius:10px;}
-QLabel#cardTitle, QLabel#hint, QLabel#statName {color:#84919f;}
-QLabel#statMain {color:#8fe0a8; font-size:22px; font-weight:600;}
-QLabel#stat {font-size:16px; font-weight:600;}
-QLabel#statName {font-size:11px;}
-QLabel#best {color:#e8d9a8;}
-QLabel#title {font-size:17px; font-weight:600;}
-QTabWidget::pane {border:none; border-top:1px solid #2b3542;}
-QTabBar {background:transparent;} QTabBar::tab {background:transparent; color:#84919f; padding:7px 16px; border:none;}
-QTabBar::tab:selected {color:#e8f0f6; border-bottom:2px solid #8fe0a8;}
-QTableWidget {background:#1b2330; alternate-background-color:#18202b; color:#d5dee8;
-              gridline-color:#232c38; border:none; border-radius:10px;}
-QTableWidget::item {padding:4px 6px;}
-QTableWidget::item:selected {background:#2d4a63;}
-QHeaderView::section {background:#25303d; color:#b8c4d0; border:none; padding:6px;}
-'''
+STYLE = liquid_glass.build_dialog_stylesheet('dark')
 
 
-def stat_card(title):
+def stat_card(title, *, theme='dark'):
     """A summary card; returns (frame, update(summary, label)) for the filtered rows."""
     from PySide6.QtWidgets import QFrame, QGridLayout, QLabel, QVBoxLayout
     import meso as meso_mod
     from qt_controller import short_exp
+    tokens = liquid_glass.get_tokens(theme)
     frame = QFrame(); frame.setObjectName('card')
     layout = QVBoxLayout(frame); layout.setContentsMargins(14, 10, 14, 10); layout.setSpacing(4)
     heading = QLabel(); heading.setObjectName('cardTitle'); layout.addWidget(heading)
@@ -799,7 +781,7 @@ def stat_card(title):
     for column, name in enumerate(('획득 EXP', '분당 평균', '메소', '사냥 시간', '레벨업')):
         value = QLabel(); value.setObjectName('statMain' if column == 0 else 'stat')
         if column == 2:
-            value.setStyleSheet('color:#fde68a; font-size:16px; font-weight:600;')
+            value.setStyleSheet(f"color:{tokens['meso']}; font-size:16px; font-weight:600;")
         caption = QLabel(name); caption.setObjectName('statName')
         grid.addWidget(value, 0, column); grid.addWidget(caption, 1, column); values.append(value)
     grid.setColumnStretch(5, 1)
@@ -834,19 +816,21 @@ def stat_card(title):
     return frame, update
 
 
-def ranking_table(first_header):
+def ranking_table(first_header, *, theme='dark'):
     """Rank / name / per-minute bar / hunting time / count."""
     from PySide6.QtCore import Qt, QRectF
     from PySide6.QtGui import QColor
     from PySide6.QtWidgets import (QTableWidget, QHeaderView, QAbstractItemView, QStyledItemDelegate)
+
+    tokens = liquid_glass.get_tokens(theme)
 
     class BarDelegate(QStyledItemDelegate):
         def paint(self, painter, option, index):
             share = index.data(Qt.ItemDataRole.UserRole) or 0
             box = QRectF(option.rect).adjusted(4, 6, -8, -6)
             painter.save()
-            painter.fillRect(QRectF(box.left(), box.top(), box.width()*share, box.height()), QColor('#2a4a38'))
-            painter.setPen(QColor('#d5dee8'))
+            painter.fillRect(QRectF(box.left(), box.top(), box.width()*share, box.height()), QColor(tokens['bar_fill']))
+            painter.setPen(QColor(tokens['text_primary']))
             painter.drawText(box.adjusted(6, 0, 0, 0), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
                              index.data())
             painter.restore()
@@ -864,19 +848,21 @@ def ranking_table(first_header):
     return table
 
 
-def spot_ranking_table():
+def spot_ranking_table(*, theme='dark'):
     """Rank / spot / per-minute EXP bar / hourly meso / hunting time / count."""
     from PySide6.QtCore import Qt, QRectF
     from PySide6.QtGui import QColor
     from PySide6.QtWidgets import (QTableWidget, QHeaderView, QAbstractItemView, QStyledItemDelegate)
+
+    tokens = liquid_glass.get_tokens(theme)
 
     class BarDelegate(QStyledItemDelegate):
         def paint(self, painter, option, index):
             share = index.data(Qt.ItemDataRole.UserRole) or 0
             box = QRectF(option.rect).adjusted(4, 6, -8, -6)
             painter.save()
-            painter.fillRect(QRectF(box.left(), box.top(), box.width()*share, box.height()), QColor('#2a4a38'))
-            painter.setPen(QColor('#d5dee8'))
+            painter.fillRect(QRectF(box.left(), box.top(), box.width()*share, box.height()), QColor(tokens['bar_fill']))
+            painter.setPen(QColor(tokens['text_primary']))
             painter.drawText(box.adjusted(6, 0, 0, 0), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
                              index.data())
             painter.restore()
@@ -968,7 +954,11 @@ def row_details(row, buff_times):
     """Tooltip with the columns the table no longer shows."""
     from qt_controller import short_exp
     rate = row['per_minute']
-    lines = [f"사냥 시간 {clock(row['active'])}"]
+    time_line = f"사냥 시간 {clock(row['active'])}"
+    rate_sec = row.get('rate_seconds')
+    if isinstance(rate_sec, (int, float)) and rate_sec > 0 and row['active'] - rate_sec > 6:
+        time_line += f" (평균 기준 {clock(rate_sec)})"
+    lines = [time_line]
     if row.get('idle') or row.get('gap'):
         lines.append(f"휴식 {clock(row['idle']) if row.get('idle') else '없음'} · 인식 공백 {clock(row['gap']) if row.get('gap') else '없음'}")
     if row.get('gap'):
@@ -1016,9 +1006,11 @@ def show_session_detail(parent, row, *, base=None, on_meso_changed=None):
     from qt_controller import short_exp
 
     balance = load_session_meso(row['session_id'], base)
+    theme = liquid_glass.dialog_theme(parent)
+    tokens = liquid_glass.get_tokens(theme)
     dialog = QDialog(parent)
     dialog.setWindowTitle('세션 상세 · 메소 타임라인')
-    dialog.setStyleSheet(STYLE + 'QPushButton {background:#25303d; color:#e8f0f6; border:1px solid #35465b; border-radius:6px; padding:5px 12px;}')
+    dialog.setStyleSheet(liquid_glass.build_dialog_stylesheet(theme))
     dialog.resize(620, 400)
     layout = QVBoxLayout(dialog)
     layout.setContentsMargins(16, 14, 16, 14)
@@ -1066,10 +1058,10 @@ def show_session_detail(parent, row, *, base=None, on_meso_changed=None):
             painter = QPainter(self)
             painter.setRenderHint(QPainter.RenderHint.Antialiasing)
             area = self.plot()
-            painter.fillRect(self.rect(), QColor('#1b2330'))
+            painter.fillRect(self.rect(), QColor(tokens['chart_bg']))
             pts = self.points()
             if not pts:
-                painter.setPen(QColor('#84919f'))
+                painter.setPen(QColor(tokens['chart_axis']))
                 painter.drawText(area, Qt.AlignmentFlag.AlignCenter,
                                  '이 기록에는 저장된 메소 타임라인이 없어요 (1.4.36 이후 기록부터 저장)')
                 return
@@ -1077,22 +1069,22 @@ def show_session_detail(parent, row, *, base=None, on_meso_changed=None):
             for step in range(5):
                 val = low + (high - low) * step / 4
                 y = area.bottom() - area.height() * step / 4
-                painter.setPen(QPen(QColor('#2b3542'), 1))
+                painter.setPen(QPen(QColor(tokens['chart_grid']), 1))
                 painter.drawLine(QPointF(area.left(), y), QPointF(area.right(), y))
-                painter.setPen(QColor('#84919f'))
+                painter.setPen(QColor(tokens['chart_axis']))
                 painter.drawText(QRectF(0, y - 8, self.LEFT - 6, 16),
                                  Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter,
                                  meso_mod.format_short(val))
             if low < 0 < high:
                 zero_y = area.bottom() - (0 - low) / (high - low) * area.height()
-                painter.setPen(QPen(QColor('#5c6f82'), 1))
+                painter.setPen(QPen(QColor(tokens['chart_zero']), 1))
                 painter.drawLine(QPointF(area.left(), zero_y), QPointF(area.right(), zero_y))
             # Draw large-change markers.
             for idx, detail in enumerate(self.balance.large_change_details):
                 when_active = detail.get('active')
                 if isinstance(when_active, (int, float)):
                     x = area.left() + max(0.0, min(1.0, (when_active - t0) / span)) * area.width()
-                    color = '#84919f' if idx in self.balance.marked else '#f59e0b'
+                    color = tokens['chart_axis'] if idx in self.balance.marked else tokens['chart_warn']
                     painter.setPen(QPen(QColor(color), 1, Qt.PenStyle.DashLine))
                     painter.drawLine(QPointF(x, area.top()), QPointF(x, area.bottom()))
             path = QPainterPath()
@@ -1100,9 +1092,9 @@ def show_session_detail(parent, row, *, base=None, on_meso_changed=None):
                 x = area.left() + (t - t0) / span * area.width()
                 y = area.bottom() - (delta - low) / (high - low) * area.height()
                 path.moveTo(x, y) if i == 0 else path.lineTo(x, y)
-            painter.setPen(QPen(QColor('#fde68a'), 2))
+            painter.setPen(QPen(QColor(tokens['chart_line_meso']), 2))
             painter.drawPath(path)
-            painter.setPen(QColor('#84919f'))
+            painter.setPen(QColor(tokens['chart_axis']))
             painter.drawText(QRectF(area.left(), area.bottom() + 4, 60, 16), Qt.AlignmentFlag.AlignLeft, clock(t0))
             painter.drawText(QRectF(area.right() - 60, area.bottom() + 4, 60, 16), Qt.AlignmentFlag.AlignRight, clock(t0 + span))
 
@@ -1179,13 +1171,13 @@ def build_dialog(controller):
                                    QHeaderView, QAbstractItemView, QComboBox, QHBoxLayout,
                                    QInputDialog, QLineEdit, QMenu, QPushButton, QTabWidget, QWidget)
     from qt_controller import short_exp
+    theme = liquid_glass.dialog_theme(controller)
+    tokens = liquid_glass.get_tokens(theme)
     dialog = QDialog(controller.window)
     dialog.setWindowTitle('사냥 기록 비교')
     dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
     dialog.resize(1040, 760)
-    dialog.setStyleSheet(STYLE + 'QLineEdit, QComboBox {background:#25303d; color:#e8f0f6; border:1px solid #35465b; border-radius:6px; padding:4px 8px;}'
-                         ' QPushButton#seg {background:#1f2937; color:#9aa8b6; border:1px solid #35465b; border-radius:6px; padding:3px 10px;}'
-                         ' QPushButton#seg:checked {background:#2a4a38; color:#e8f0f6; border-color:#8fe0a8;}')
+    dialog.setStyleSheet(liquid_glass.build_dialog_stylesheet(theme))
     layout = QVBoxLayout(dialog); layout.setContentsMargins(16, 14, 16, 12); layout.setSpacing(10)
     all_rows = collect()
     character_names = []
@@ -1228,8 +1220,8 @@ def build_dialog(controller):
     layout.addLayout(top)
 
     cards = QHBoxLayout(); cards.setSpacing(12)
-    today_card, update_today = stat_card('오늘')
-    week_card, update_week = stat_card('이번 주 (월요일부터)')
+    today_card, update_today = stat_card('오늘', theme=theme)
+    week_card, update_week = stat_card('이번 주 (월요일부터)', theme=theme)
     for card in (today_card, week_card): cards.addWidget(card, 1)
     for card in (today_card, week_card): card.setAccessibleName('오늘·이번 주 요약')
     layout.addLayout(cards)
@@ -1244,14 +1236,13 @@ def build_dialog(controller):
     chart_bar.addWidget(chart_exp_btn); chart_bar.addWidget(chart_meso_btn); chart_bar.addStretch()
     records_layout.addLayout(chart_bar)
     chart_layout = QVBoxLayout(); records_layout.addLayout(chart_layout)
-    headers = ['날짜', '캐릭터', 'Lv', '사냥 시간', '획득', '분당', '관측 중 사냥', '메소', '사냥터 메모']
+    headers = ['날짜', '캐릭터', 'Lv', '사냥 시간', '획득', '분당', '메소', '사냥터 메모']
     memo_column = len(headers)-1
     character_column = 1
-    rate_column, ratio_column = 5, 6
+    rate_column = 5
     editable_columns = (character_column, memo_column)
     table = QTableWidget(0, len(headers)); table.setObjectName('records')
     table.setHorizontalHeaderLabels(headers)
-    table.setColumnHidden(ratio_column, True)
     table.verticalHeader().setVisible(False)
     table.setAlternatingRowColors(True); table.setShowGrid(False)
     table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
@@ -1268,7 +1259,7 @@ def build_dialog(controller):
     tabs.addTab(records_page, '기록')
 
     spot_sort = 'exp'
-    spot_table = spot_ranking_table()
+    spot_table = spot_ranking_table(theme=theme)
     spot_page = QWidget(); spot_layout = QVBoxLayout(spot_page); spot_layout.setContentsMargins(0, 10, 0, 0); spot_layout.setSpacing(6)
     spot_bar = QHBoxLayout(); spot_bar.setSpacing(6)
     spot_exp_btn = QPushButton('분당 EXP순'); spot_exp_btn.setObjectName('seg'); spot_exp_btn.setCheckable(True); spot_exp_btn.setChecked(True)
@@ -1280,7 +1271,7 @@ def build_dialog(controller):
                        '오타로 갈라진 사냥터는 여러 줄을 고른 뒤 오른쪽 클릭해 합칠 수 있어요.')
     spot_hint.setObjectName('hint'); spot_layout.addWidget(spot_hint)
     tabs.addTab(spot_page, '사냥터별')
-    level_table = ranking_table('레벨'); level_table.setColumnHidden(0, True)
+    level_table = ranking_table('레벨', theme=theme); level_table.setColumnHidden(0, True)
     level_page = QWidget(); level_layout = QVBoxLayout(level_page); level_layout.setContentsMargins(0, 10, 0, 0)
     level_layout.addWidget(level_table, 1)
     tabs.addTab(level_page, '레벨별')
@@ -1300,7 +1291,7 @@ def build_dialog(controller):
         chart_meso_btn.setChecked(mode == 'meso')
         if chart_layout.count():
             chart_layout.takeAt(0).widget().deleteLater()
-        chart_layout.addWidget(build_chart(rows, mode=chart_mode))
+        chart_layout.addWidget(build_chart(rows, mode=chart_mode, theme=theme))
 
     def set_spot_sort(mode):
         nonlocal spot_sort
@@ -1328,9 +1319,11 @@ def build_dialog(controller):
         except OSError as exc:
             tracker.log_error('캐릭터 이름 저장', exc); return
         overrides = load_character_names()
+        # Names inherited from a renamed record are stale, so rebuild every row's name and inheritance.
         for row in all_rows:
-            if row['session_id'] in session_ids:
-                row['character_name'] = overrides.get(row['session_id'], row['detected_character'])
+            row['character_name'] = overrides.get(row['session_id'], row['detected_character'])
+            row['character_inferred'] = False
+        inherit_characters(all_rows)
         # A renamed record may leave the filtered view, so rebuild both.
         populate_picker(character_picker.currentData())
         render_records()
@@ -1520,7 +1513,7 @@ def build_dialog(controller):
                            period=period_picker.currentData(), query=search_input.text())
         if chart_layout.count():
             chart_layout.takeAt(0).widget().deleteLater()
-        chart_layout.addWidget(build_chart(rows, mode=chart_mode))
+        chart_layout.addWidget(build_chart(rows, mode=chart_mode, theme=theme))
         levels = level_ranking(rows)
         fill_ranking(level_table, levels)
         tabs.setTabText(0, f'기록 {len(rows)}')
@@ -1534,19 +1527,19 @@ def build_dialog(controller):
             open_block = row['blocked'] and not row.get('blocked_ack')
             rate_color = None
             if open_block and is_small_decrease_conflict(row) and rate is not None:
-                warning, rate_color = f'{rate:,.0f} (±)', '#d4b87a'
+                warning, rate_color = f'{rate:,.0f} (±)', tokens['rate_soft_warn']
             elif open_block:
                 reason = row.get('stop_reason') or ''
                 warning = ('캐릭터 전환 의심' if row.get('suspect_jump') else
                            '감소 확인 필요' if '유효한 감소' in reason else '확인 필요')
-                rate_color = '#e7b86e'
+                rate_color = tokens['rate_warn']
             else:
                 warning = '관측 부족' if rate is None else ''
             _, buff_times = buff_cell(row['exp_buff_intervals'])
             details = row_details(row, buff_times)
             cells = [row['started'].strftime('%m/%d %H:%M') if row['started'] else row['session_id'],
                      row['character_name'] or '—', str(row['level'] or '—'), clock(row['active']),
-                     short_exp(row['gained']), warning or f"{rate:,.0f}", f"{ratio(row):.0f}%", meso_cell(row),
+                     short_exp(row['gained']), warning or f"{rate:,.0f}", meso_cell(row),
                      row['memo']]
             for column, text in enumerate(cells):
                 item = QTableWidgetItem(text)
@@ -1560,20 +1553,18 @@ def build_dialog(controller):
                     detected = row['detected_character']
                     if row.get('character_inferred') and row['character_name']:
                         item.setToolTip('이전 기록 EXP 연속으로 자동 추정 · 두 번 눌러 수정')
-                        item.setForeground(QColor('#94a3b8'))
+                        item.setForeground(QColor(tokens['char_inferred']))
                     elif row['character_name'] != detected:
                         item.setToolTip(f"직접 고친 이름 · 자동 인식: {detected or '없음'}")
                     else:
                         item.setToolTip('두 번 눌러 고치기' if detected else '캐릭터 미확인 · 두 번 눌러 이름 적기')
-                    if not row['character_name']: item.setForeground(QColor('#84919f'))
+                    if not row['character_name']: item.setForeground(QColor(tokens['dialog_hint']))
                 if column == memo_column:
                     item.setToolTip('두 번 눌러 사냥터 적기' if not row['memo'] else details)
-                if column == ratio_column and ratio(row) < 50:
-                    item.setForeground(QColor('#e7b86e'))
                 if column == rate_column and rate_color:
                     item.setForeground(QColor(rate_color))
                 if column == rate_column and not warning and rate == best:
-                    item.setForeground(QColor('#8fe0a8'))
+                    item.setForeground(QColor(tokens['accent_pos']))
                 table.setItem(index, column, item)
         table.blockSignals(False)
         empty.setVisible(not rows)

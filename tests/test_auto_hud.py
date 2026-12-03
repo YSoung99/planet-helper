@@ -158,6 +158,44 @@ class LevelReadingTests(unittest.TestCase):
                                 locator.read_level(image)
 
 
+    def test_masked_anchor_fallback_recovers_misread_lv_prefix_and_skips_dark_strip(self):
+        from PIL import ImageDraw
+        locator = HudLocator(Mock())
+        # 1) New yellow UI: raw anchor misreads 'LV.' as 'IV.', masked yellow anchor recovers 'LV. 168'.
+        new_img = Image.new('RGB', (1756, 988))
+        ImageDraw.Draw(new_img).rectangle((10, 945, 58, 964), fill=(255, 230, 0))
+        with patch('auto_hud.color_groups', side_effect=lambda im, kind:
+                   [(64, 945, 115, 964)] if kind == 'yellow' else []):
+            with patch('auto_hud.recognize', side_effect=[
+                ('IV. 168', .91), ('LV. 168', .97), ('168', .99), ('168', .98),
+            ]):
+                self.assertEqual(locator.read_level(new_img)[:3:2], (168, 'new'))
+            # Clipped dot ('LV168') passes raw anchor prefix directly.
+            with patch('auto_hud.recognize', side_effect=[
+                ('LV168', .95), ('168', .99), ('168', .99),
+            ]):
+                self.assertEqual(locator.read_level(new_img)[:3:2], (168, 'new'))
+
+        # 2) Dark left strip (occluded LV area) must skip immediately without calling masked retry.
+        dark_img = Image.new('RGB', (1756, 988))
+        with patch('auto_hud.color_groups', side_effect=lambda im, kind:
+                   [(64, 945, 115, 964)] if kind == 'yellow' else []), \
+                patch('auto_hud.recognize', return_value=('IV. 168', .91)) as rec_mock:
+            with self.assertRaises(HudNotFound):
+                locator.read_level(dark_img)
+            self.assertEqual(rec_mock.call_count, 1)
+
+        # 3) Classic orange UI: raw anchor fails, masked white anchor recovers 'LV. 151'.
+        classic_img = Image.new('RGB', (1684, 970))
+        ImageDraw.Draw(classic_img).rectangle((10, 929, 55, 951), fill=(255, 255, 255))
+        with patch('auto_hud.color_groups', side_effect=lambda im, kind:
+                   [(61, 929, 124, 951)] if kind == 'orange' else []), \
+                patch('auto_hud.recognize', side_effect=[
+                    ('', .50), ('LV. 151', .98), ('151', .99), ('151', .97),
+                ]):
+            self.assertEqual(locator.read_level(classic_img)[:3:2], (151, 'classic'))
+
+
 class CaptureTests(unittest.TestCase):
     def setUp(self):
         self.image = Image.new('RGB', (1600, 1000))

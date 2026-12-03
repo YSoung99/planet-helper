@@ -82,21 +82,28 @@ def backup_names(folder, *, exclude_sessions=None):
 def export_zip(destination, base=None, *, exclude_sessions=None):
     """Write a backup zip atomically; returns the number of records in it."""
     folder = records_folder(base)
-    names = backup_names(folder, exclude_sessions=exclude_sessions)
     destination = Path(destination)
     destination.parent.mkdir(parents=True, exist_ok=True)
     handle, temporary = tempfile.mkstemp(dir=destination.parent, prefix='.backup-', suffix='.zip')
     temporary = Path(temporary)
+    written_csv = 0
     try:
         with open(handle, 'wb') as stream, zipfile.ZipFile(stream, 'w', zipfile.ZIP_DEFLATED) as archive:
             archive.writestr('planet-helper-backup.json', json.dumps(
                 {'format': 1, 'app_version': tracker.APP_VERSION, 'created': time.time()}))
-            for name in names:
-                archive.write(folder/name, f'records/{name}')
+            with RECORDS_IO_LOCK, SHARED_JSON_LOCK:
+                names = backup_names(folder, exclude_sessions=exclude_sessions)
+                for name in names:
+                    try:
+                        archive.write(folder/name, f'records/{name}')
+                        if name.endswith('.csv'):
+                            written_csv += 1
+                    except FileNotFoundError:
+                        continue
         temporary.replace(destination)
     finally:
         temporary.unlink(missing_ok=True)
-    return sum(1 for name in names if name.endswith('.csv'))
+    return written_csv
 
 
 def _merge_maps(local, incoming, depth):

@@ -49,6 +49,8 @@ class KeyRepeatBridge(QObject):
                           legacyRunning=False, status='연타 준비 중', error='')
         self.buffer = bytearray()
         self.closing = False
+        self._resume_on_ready = False  # re-enable once the helper reports permissions (update resume)
+        self._resume_armed = False
         self.process = QProcess(self)
         environment = QProcessEnvironment.systemEnvironment()
         environment.insert('PLANET_EXP_DATA_DIR', str(Path(data_path).resolve()))
@@ -64,9 +66,11 @@ class KeyRepeatBridge(QObject):
         self.poll_timer.setInterval(2000)
         self.poll_timer.timeout.connect(lambda: self.send('status'))
 
-    def start(self):
+    def start(self, *, resume_enabled=False):
         if self.closing or self.process.state() != QProcess.ProcessState.NotRunning:
             return
+        self._resume_on_ready = bool(resume_enabled)
+        self._resume_armed = False
         if not self.helper_path.is_file():
             self._publish_error('연타 모듈을 찾을 수 없어요 · 앱을 다시 설치해 주세요')
             return
@@ -77,6 +81,8 @@ class KeyRepeatBridge(QObject):
         if self.saved_settings:
             self.send('configure', enabled=False, **self.settings)
         self.send('status')
+        # QProcess.start() is asynchronous: only the first status after this point may resume repeat.
+        self._resume_armed = self._resume_on_ready
         self.poll_timer.start()
 
     def send(self, command, **values):
@@ -115,6 +121,10 @@ class KeyRepeatBridge(QObject):
                     self.poll_timer.setInterval(target_ms)
                 if changed:
                     self.changed.emit(dict(state))
+                if self._resume_armed:
+                    self._resume_on_ready = self._resume_armed = False
+                    if steady and not state.get('enabled'):
+                        self.set_enabled(True)
             except (ValueError, TypeError, UnicodeError):
                 self._protocol_error()
                 return
@@ -128,6 +138,7 @@ class KeyRepeatBridge(QObject):
         self.changed.emit(dict(self.state))
 
     def _finished(self, *_):
+        self._resume_on_ready = self._resume_armed = False
         self.poll_timer.stop()
         self.buffer.clear()
         if self.closing:
@@ -139,11 +150,13 @@ class KeyRepeatBridge(QObject):
             self._publish_error('연타 모듈이 종료됐어요 · 앱을 다시 실행해 주세요')
 
     def _error(self, error):
+        self._resume_on_ready = self._resume_armed = False
         if not self.closing:
             self.shutdown()
             self._publish_error('연타 모듈을 실행할 수 없어요 · 앱을 다시 실행해 주세요')
 
     def set_enabled(self, enabled):
+        self._resume_on_ready = self._resume_armed = False
         if self.closing:
             return False
         if enabled and self.state.get('legacyRunning'):
@@ -170,6 +183,7 @@ class KeyRepeatBridge(QObject):
             self._publish_error('연타 모듈이 준비되지 않았어요 · 앱을 다시 실행해 주세요')
 
     def shutdown(self):
+        self._resume_on_ready = self._resume_armed = False
         if self.closing:
             return
         self.closing = True

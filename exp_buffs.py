@@ -74,6 +74,14 @@ class Detector:
         self.locked_scales = {}  # (kind, frame_size) -> matched scale
         self._scale_hits = {}    # (kind, frame_size) -> (scale, consecutive_count)
         self._scale_misses = {}  # (kind, frame_size) -> consecutive_miss_count
+        self._template_stamps = {}  # kind -> template mtime the learned scales belong to
+
+    def _forget_scales(self, kind):
+        """A re-registered icon may have a different size, so its learned scales no longer apply."""
+        self.scales.pop(kind, None)
+        for learned in (self.locked_scales, self._scale_hits, self._scale_misses):
+            for lock_key in [key for key in learned if key[0] == kind]:
+                del learned[lock_key]
 
     def read(self, frame, base):
         matches = dict.fromkeys(LABELS, 'unregistered')
@@ -112,7 +120,10 @@ class Detector:
         pixels = np.asarray(corner)
         blank = float(pixels.std()) < 10.0
         locations = {}
-        for kind, (_, _, patches) in templates.items():
+        for kind, (_, stamp, patches) in templates.items():
+            if self._template_stamps.get(kind, stamp) != stamp:
+                self._forget_scales(kind)
+            self._template_stamps[kind] = stamp
             lock_key = (kind, frame.size)
             locked = self.locked_scales.get(lock_key)
             misses = self._scale_misses.get(lock_key, 0)

@@ -50,7 +50,8 @@ class Controller(SharedController):
             self.update_button = QPushButton('업데이트')
             self.updates = UpdatePanel(self, LinuxUpdateBackend(install_root))
             self.update_button.clicked.connect(self.updates.show)
-            self.window.layout().itemAt(0).layout().insertWidget(1, self.update_button)
+            import display_panel
+            display_panel.attach_update_button(self, self.update_button)
 
     def extra_menu_actions(self, menu):
         if hasattr(self, 'updates'):

@@ -26,16 +26,14 @@ RESOURCES = Path(getattr(sys, '_MEIPASS', Path(__file__).resolve().parent))
 BASE = Path(os.environ.get('PLANET_EXP_DATA_DIR') or (
     Path.home()/'Library'/'Application Support'/'Maple Planet Helper Auto Trial'
     if sys.platform == 'darwin' else Path(__file__).resolve().parent))
-APP_VERSION = '1.4.52'
+APP_VERSION = '1.4.53'
 MAX_BOUNDARY_GAP = 10.0
 BURNING_MAX_LEVEL = 120  # Planet Up & Up grants one bonus level, capped at 120.
-REST_AFTER = 180.0  # EXP unchanged this long: rest counted from the last gain
 HUNT_WINDOW_KEEP = 420.0  # hunting seconds of gain points kept for the 1·6 minute windows
-
-
-def rest_seconds(stretch):
-    """A stretch without EXP is rest only once it reaches REST_AFTER, then all of it."""
-    return stretch if stretch >= REST_AFTER else 0.0
+ERROR_LOG_MAX_BYTES = 64_000
+ERROR_LOG_KEEP_BYTES = 48_000
+ERROR_LOG_MAX_FRAMES = 8
+_error_log_lock = threading.Lock()
 try:
     EXP_METADATA = json.loads((RESOURCES/'exp_table.json').read_text(encoding='utf-8'))
     EXP_TABLE = {int(level): int(value) for level, value in EXP_METADATA['required'].items()}
@@ -44,11 +42,32 @@ except (OSError, ValueError, KeyError, TypeError):
     EXP_TABLE = {169: 405810702}  # Exact in-game denominator supplied by the user.
 
 def log_error(context, error):
+    header = f'{time.strftime("%Y-%m-%d %H:%M:%S")} {context}: {type(error).__name__}: {error}\n'
+    lines = [header]
+    if isinstance(error, BaseException) and error.__traceback__ is not None:
+        frames = traceback.format_tb(error.__traceback__)[-ERROR_LOG_MAX_FRAMES:]
+        for frame in frames:
+            for subline in frame.splitlines():
+                if subline:
+                    lines.append(f'  {subline}\n')
+    entry = ''.join(lines)
     try:
-        BASE.mkdir(parents=True, exist_ok=True)
-        (BASE/'last-error.log').write_text(
-            f'{time.strftime("%Y-%m-%d %H:%M:%S")} {context}: {type(error).__name__}: {error}\n',
-            encoding='utf-8')
+        with _error_log_lock:
+            BASE.mkdir(parents=True, exist_ok=True)
+            path = BASE/'last-error.log'
+            with path.open('a', encoding='utf-8') as stream:
+                stream.write(entry)
+            if path.stat().st_size > ERROR_LOG_MAX_BYTES:
+                tail = path.read_bytes()[-ERROR_LOG_KEEP_BYTES:]
+                cut = tail.find(b'\n')
+                if cut != -1:
+                    tail = tail[cut + 1:]
+                temporary = path.with_name('last-error.log.tmp')
+                try:
+                    temporary.write_bytes(tail)
+                    temporary.replace(path)
+                finally:
+                    temporary.unlink(missing_ok=True)
     except OSError:
         pass
 
@@ -519,7 +538,7 @@ class LineReader:
         if picked is None:
             return None
         value = candidates[picked]
-        matching = next(entry for entry in readings if entry[0] == value)
+        matching = next(entry for entry in readings if entry[0] == value and entry[1] >= .85)
         return value, matching[1], matching[2]
 
     def read(self, image, observed_at, force=False, *, level=None, allow_fast=True):
@@ -543,8 +562,15 @@ class LineReader:
             if not native_unsupported:
                 result = (value, score, raw)
                 if value is None:
-                    result = self.judged(image, key, [(parse(text, EXP_TABLE.get(level)), score, text)
-                                                      for text in self.last_readings]) or result
+                    total = EXP_TABLE.get(level)
+                    owner = getattr(self.native, '__self__', None)
+                    scored = getattr(owner, 'last_scored_readings', None)
+                    if (isinstance(scored, list) and scored
+                            and [text for text, _ in scored] == self.last_readings[:len(scored)]):
+                        parsed_readings = [(parse(text, total), var_score, text) for text, var_score in scored]
+                    else:
+                        parsed_readings = [(parse(text, total), score, text) for text in self.last_readings]
+                    result = self.judged(image, key, parsed_readings) or result
                     value = result[0]
                 if value is not None:
                     self.key, self.result, self.cached_at = key, result, observed_at
@@ -712,7 +738,6 @@ class Session:
         self.valid_minute = {'one': None, 'six': None}
         self.level_ups = []
         self.first_gain = 0  # EXP of the packet that started the hunt timer
-        self.idle_closed = 0.0  # finished rests (whole stretches of REST_AFTER or longer)
         self.hunt_points = []  # (hunting seconds, counted EXP gain) at each gain
         self.last_gain_at = None
         self.gap_closed = 0.0
@@ -836,8 +861,9 @@ class Session:
             span = round(stamp-previous_stamp, 3)
             if span > MAX_BOUNDARY_GAP or boundary:
                 self.last_gap = (previous_stamp, stamp)
-                self.last_gain_at = stamp
-                self._add_hunt_point(stamp, exp)
+                if exp > previous_exp:
+                    self.last_gain_at = stamp
+                    self._add_hunt_point(stamp, exp)
             elif exp > previous_exp:
                 self.last_gain_at = stamp
                 self._add_hunt_point(stamp, exp)
@@ -863,10 +889,6 @@ class Session:
 
     def gap_seconds(self, now):
         return 0.0
-
-    def observation_end(self, now):
-        end = self.ended if self.ended is not None else now
-        return min(end, self.samples[-1][0]) if self.samples else end
 
     def idle_until(self, stamp):
         return 0.0
@@ -988,6 +1010,100 @@ class Session:
         if self.started is None: return 0
         return max(0, (self.ended if self.ended is not None else now) - self.started)
 
+    def trim_after(self, cutoff):
+        """Drop trailing flat observations after `cutoff` (used on AFK auto-end)."""
+        if self.started is None or self.last is None or cutoff is None or cutoff < self.started:
+            return
+        max_elapsed = round(cutoff - self.started, 3)
+        final_gained = self.last[0] - self.first[0]
+        while (len(self.rows) > 1
+               and self.rows[-1][5] in ('hunting', 'hunting_resume')
+               and self.rows[-1][3] > max_elapsed
+               and self.rows[-1][4] == final_gained):
+            self.rows.pop()
+            self.ledger_dirty = True
+        rebuilt_samples = deque()
+        for row in self.rows:
+            if row[5] not in ('hunting', 'hunting_resume') or row[3] > max_elapsed:
+                continue
+            rebuilt_samples.append((self.started + row[3], self.first[0] + row[4]))
+        if rebuilt_samples:
+            if (self.rate_anchor is not None and self.rate_anchor[0] <= cutoff
+                    and self.rate_anchor[0] < rebuilt_samples[0][0]):
+                rebuilt_samples.appendleft(self.rate_anchor)
+            while len(rebuilt_samples) > 1 and rebuilt_samples[1][0] < cutoff - 360:
+                rebuilt_samples.popleft()
+            self.samples = rebuilt_samples
+        else:
+            while len(self.samples) > 1 and self.samples[-1][0] > cutoff and self.samples[-1][1] == self.last[0]:
+                self.samples.pop()
+            if self.samples and self.samples[-1][0] > cutoff and self.samples[-1][1] == self.last[0]:
+                self.samples[-1] = (cutoff, self.samples[-1][1])
+        rebuilt_hunt_points = []
+        prev_hp_gained = None
+        for row in self.rows:
+            if row[5] not in ('hunting', 'hunting_resume') or row[3] > max_elapsed:
+                continue
+            if not rebuilt_hunt_points:
+                rebuilt_hunt_points.append((0.0, row[4]))
+                prev_hp_gained = row[4]
+            elif row[4] > prev_hp_gained:
+                rebuilt_hunt_points.append((max(0.0, row[3]), row[4]))
+                while len(rebuilt_hunt_points) > 2 and rebuilt_hunt_points[1][0] < max_elapsed - HUNT_WINDOW_KEEP:
+                    rebuilt_hunt_points.pop(0)
+                prev_hp_gained = row[4]
+        if rebuilt_hunt_points:
+            self.hunt_points = rebuilt_hunt_points
+        else:
+            while len(self.hunt_points) > 1 and self.hunt_points[-1][0] > max_elapsed and self.hunt_points[-1][1] == final_gained:
+                self.hunt_points.pop()
+        if self.last_gap is not None and self.last_gap[1] > cutoff:
+            rebuilt_gap = None
+            prev_hunt_stamp = None
+            for row in self.rows:
+                if row[5] not in ('hunting', 'hunting_resume') or row[3] > max_elapsed:
+                    continue
+                cur_stamp = self.started + row[3]
+                if prev_hunt_stamp is not None and (round(cur_stamp - prev_hunt_stamp, 3) > MAX_BOUNDARY_GAP or row[5] == 'hunting_resume'):
+                    rebuilt_gap = (prev_hunt_stamp, cur_stamp)
+                prev_hunt_stamp = cur_stamp
+            self.last_gap = rebuilt_gap
+        while self.minute_snapshots and self.minute_snapshots[-1]['index'] * 60 > max_elapsed:
+            self.minute_snapshots.pop()
+        self.valid_minute = {'one': None, 'six': None}
+        for snapshot in self.minute_snapshots:
+            for key in self.valid_minute:
+                if snapshot[key] is not None:
+                    self.valid_minute[key] = snapshot
+        if self.last_observed is not None:
+            self.last_observed = min(self.last_observed, cutoff)
+        if self.exp_buff_intervals:
+            clamped_end = round(max_elapsed, 2)
+            trimmed_buffs = {}
+            buffs_changed = False
+            for kind, spans in self.exp_buff_intervals.items():
+                if not isinstance(spans, list):
+                    continue
+                kept = []
+                for span in spans:
+                    if not (isinstance(span, list) and len(span) == 2):
+                        kept.append(span)
+                        continue
+                    start_sec, end_sec = span
+                    if start_sec >= max_elapsed or clamped_end <= start_sec:
+                        buffs_changed = True
+                        continue
+                    if end_sec > max_elapsed:
+                        kept.append([start_sec, clamped_end])
+                        buffs_changed = True
+                    else:
+                        kept.append(span)
+                if kept:
+                    trimmed_buffs[kind] = kept
+            if buffs_changed:
+                self.exp_buff_intervals = trimmed_buffs
+                self.exp_buffs_dirty = True
+
     def finish(self, now, reason):
         if self.ended is None:
             self.ended = now
@@ -1048,8 +1164,8 @@ def load_saved_session(path, level, now):
                      and candidate.get('last') == [int(rows[-1]['현재 경험치']), float(rows[-1]['퍼센트'])])
             if exact:
                 saved_elapsed = float(candidate['elapsed_seconds'])
-                if math.isfinite(saved_elapsed) and saved_elapsed >= last_elapsed:
-                    final_elapsed, state = saved_elapsed, candidate
+                if math.isfinite(saved_elapsed) and saved_elapsed + 1e-3 >= last_elapsed:
+                    final_elapsed, state = max(saved_elapsed, last_elapsed), candidate
             elif baseline_ok:
                 # Ungraceful shutdown left JSON summary slightly behind or ahead of CSV.
                 # Keep durable session metadata while deriving timing/rate_anchor from CSV rows.
@@ -1082,10 +1198,18 @@ def load_saved_session(path, level, now):
         session.first_gain = int(hunting_rows[0]['총 획득 경험치'])
         first_hunt_wall = datetime.fromisoformat(hunting_rows[0]['관측 시각']).timestamp()
         start_wall = first_hunt_wall-float(hunting_rows[0]['사냥 초'])
-    # Rebuild EXP from the gained column so records that crossed a level-up
-    # (raw EXP drops) restore on the final level's scale; offset is 0 otherwise.
+    # Parse saved level-ups first so if shutdown/crash happened right after level_up()
+    # before a post-level-up CSV row was written, we still shift history onto the final level's scale.
+    saved_level_ups = []
+    if isinstance(state.get('level_ups'), list):
+        saved_level_ups = [tuple(step) for step in state['level_ups']
+                           if isinstance(step, list) and len(step) == 3
+                           and all(type(value) is int for value in step)]
     first_raw = int(rows[0]['현재 경험치'])
-    offset = int(rows[-1]['현재 경험치'])-first_raw-int(rows[-1]['총 획득 경험치'])
+    csv_offset = int(rows[-1]['현재 경험치'])-first_raw-int(rows[-1]['총 획득 경험치'])
+    expected_shift = sum(step[2] for step in saved_level_ups)
+    unrecorded_level_up = bool(saved_level_ups) and -expected_shift < csv_offset
+    offset = -expected_shift if unrecorded_level_up else csv_offset
     for row in rows:
         exp,pct = first_raw+int(row['총 획득 경험치'])+offset,float(row['퍼센트'])
         elapsed = float(row['사냥 초'])
@@ -1119,20 +1243,19 @@ def load_saved_session(path, level, now):
         while len(session.samples)>1 and session.samples[1][0]<stamp-360:
             session.samples.popleft()
         session.rows.append((row['관측 시각'],int(row['현재 경험치']),pct,elapsed,int(row['총 획득 경험치']),row.get('상태','hunting')))
+    if unrecorded_level_up and session.last is not None:
+        session.last = (session.last[0], 0.0)
     if session.total is None and session.last[1]>0:
         session.total = session.last[0]/(session.last[1]/100)
     session.ended = now
     session.last_observed = session.samples[-1][0]
     session.blocked = bool(state.get('blocked', False))
     session.stop_reason = state.get('stop_reason', '')
-    if isinstance(state.get('level_ups'), list):
-        session.level_ups = [tuple(step) for step in state['level_ups']
-                             if isinstance(step, list) and len(step) == 3
-                             and all(type(value) is int for value in step)]
+    if saved_level_ups:
+        session.level_ups = saved_level_ups
     session.restored = True
     session.persisted_rows = len(session.rows)
     return session
-
 
 class MeasurementCore:
     """Measurement, OCR worker and record persistence shared by the Qt apps.
@@ -1156,9 +1279,10 @@ class MeasurementCore:
                 if level != self.session.level: continue
                 restored = load_saved_session(path,level,time.monotonic())
                 if restored is None: continue
+                disp_exp, pct = (restored.rows[-1][1], restored.rows[-1][2]) if (restored.rows and restored.last[0] < 0) else restored.last
+                display_text = f'{disp_exp:,} [{pct:.2f}%] · 기록'
                 self.session = restored
-                exp,pct = restored.last
-                self.value.set(f'{exp:,} [{pct:.2f}%] · 기록')
+                self.value.set(display_text)
                 self.status.set('이전 기록 복구 · 시작 시 새 측정')
                 return
             except (OSError,ValueError,KeyError,TypeError):
@@ -1215,13 +1339,13 @@ class MeasurementCore:
             self.status.set('저장 실패 · 기존 기록 유지 중')
             return False
         self.generation += 1
-        self.session.reset()
+        self.session = Session(level=self.session.level)
         self.running = was_running
         self.value.set('경험치 대기 중')
         self.status.set('기준 인식 대기 · 첫 증가부터 타이머 시작')
         return True
 
-    def finish_measurement(self, reason):
+    def finish_measurement(self, reason, *, ended_at=None, trim_trailing=False):
         self.running = False
         self.generation += 1
         if self.session.restored or self.session.first is None:
@@ -1232,13 +1356,30 @@ class MeasurementCore:
         ):
             return True
         prev_ended, prev_reason = self.session.ended, self.session.stop_reason
-        self.session.finish(time.monotonic(), reason)
+        snapshot = None
+        if trim_trailing and ended_at is not None:
+            session = self.session
+            snapshot = (
+                list(session.rows), deque(session.samples), list(session.hunt_points),
+                list(session.minute_snapshots), dict(session.valid_minute),
+                session.last_observed, session.ledger_dirty,
+                {k: [list(sp) for sp in v] for k, v in session.exp_buff_intervals.items()},
+                session.exp_buffs_dirty,
+            )
+            session.trim_after(ended_at)
+        finish_at = ended_at if ended_at is not None else time.monotonic()
+        self.session.finish(finish_at, reason)
         try:
             self.save_observation()
             self.save_warning = ''
             return True
         except OSError as exc:
             self.session.ended, self.session.stop_reason = prev_ended, prev_reason
+            if snapshot is not None:
+                session = self.session
+                (session.rows, session.samples, session.hunt_points, session.minute_snapshots,
+                 session.valid_minute, session.last_observed, session.ledger_dirty,
+                 session.exp_buff_intervals, session.exp_buffs_dirty) = snapshot
             log_error('최종 기록 저장', exc)
             self.save_warning = '최종 저장 실패 · CSV로 별도 보관'
             self.status.set('저장 실패 · 기록 유지 중 · 저장 위치 확인')
@@ -1282,6 +1423,7 @@ class MeasurementCore:
                     if recent and not collect_recent():
                         self.stop.wait(.2); continue
                     generation, region = self.generation, dict(self.region or {})
+                    session = self.session
                     cycle_started = time.monotonic()
                     try:
                         cpu_started = sum(process.cpu_times()[:2])
@@ -1327,6 +1469,9 @@ class MeasurementCore:
                                     image = capture_image(capture, region)
                             capture_finished = time.monotonic()
                             observed = (capture_started+capture_finished)/2
+                            capture_context = (image.info.get('window_id'), image.info.get('content_points'),
+                                               image.info.get('window_region'), image.info.get('detected_level'),
+                                               image.info.get('ui_kind'), image.info.get('capture_backend'), image.size)
                             pixels = np.asarray(image)
                             orange = ((pixels[:,:,0]>130)&(pixels[:,:,1]>60)&(pixels[:,:,0]>pixels[:,:,1]*1.1)&(pixels[:,:,2]<80)).mean()
                             blank = not usable_image(image)
@@ -1335,10 +1480,10 @@ class MeasurementCore:
                                 variants=[]
                                 medium_checked = False
                             else:
-                                level = image.info.get('detected_level', self.session.level)
-                                allow_fast = recent or (self.session.first is not None
-                                                        and self.session.decrease_count == 0
-                                                        and self.session.small_decrease_count == 0)
+                                level = image.info.get('detected_level', session.level)
+                                allow_fast = recent or (session.first is not None
+                                                        and session.decrease_count == 0
+                                                        and session.small_decrease_count == 0)
                                 decrease_rechecked = False
                                 if allow_fast:
                                     value,score,raw,reused=reader.read(image,observed,force=force,level=level)
@@ -1348,7 +1493,13 @@ class MeasurementCore:
                                                                            allow_fast=False)
                                     except TypeError:
                                         value,score,raw,reused=reader.read(image,observed,force=force,level=level)
-                                prior = None if recent else self.session.last
+                                prior = None
+                                if recent:
+                                    if (recent_previous and recent_previous[:2] == (generation, capture_context)
+                                            and 0 < observed - recent_previous[2] <= MAX_BOUNDARY_GAP):
+                                        prior = recent_previous[3]
+                                else:
+                                    prior = session.last
                                 if (allow_fast and prior is not None and value is not None
                                         and value[0] < prior[0]
                                         and (getattr(reader, 'native', None) is not None
@@ -1363,9 +1514,6 @@ class MeasurementCore:
                                         pass
                                 variants=list(reader.last_readings)
                                 medium_checked = (not allow_fast) or decrease_rechecked
-                            capture_context = (image.info.get('window_id'), image.info.get('content_points'),
-                                               image.info.get('window_region'), image.info.get('detected_level'),
-                                               image.info.get('ui_kind'), image.info.get('capture_backend'), image.size)
                             return dict(image=image,value=value,score=score,raw=raw,reused=reused,
                                         capture_context=capture_context,
                                         rejection_reason='blank' if blank else 'covered' if orange>.02 else None,
@@ -1373,13 +1521,13 @@ class MeasurementCore:
                                         medium_checked=medium_checked,
                                         capture_started=capture_started,capture_finished=capture_finished,
                                         capture_wall=capture_wall)
-                        force = not recent and (self.session.first is None or self.session.pending_jump is not None
-                                                or self.session.decrease_count > 0
-                                                or self.session.small_decrease_count > 0 or self.session.mismatch_count > 0)
+                        force = not recent and (session.first is None or session.pending_jump is not None
+                                                or session.decrease_count > 0
+                                                or session.small_decrease_count > 0 or session.mismatch_count > 0)
                         initial=take_frame(force)
-                        observed_level=initial['image'].info.get('detected_level',self.session.level)
-                        observed_total=EXP_TABLE.get(observed_level,self.session.total)
-                        previous = self.session.last
+                        observed_level=initial['image'].info.get('detected_level',session.level)
+                        observed_total=EXP_TABLE.get(observed_level,session.total)
+                        previous = session.last
                         if recent:
                             previous = None
                             if (recent_previous and recent_previous[:2] == (generation, initial['capture_context'])
@@ -1402,7 +1550,7 @@ class MeasurementCore:
                                     re_frames.append(dict(f, value=mv, score=ms, raw=mr,
                                                           medium_checked=True, variants=mvar))
                                 elif f.get('rejection_reason') is None and 'image' in f and not f.get('medium_checked'):
-                                    lvl = f['image'].info.get('detected_level', self.session.level)
+                                    lvl = f['image'].info.get('detected_level', session.level)
                                     try:
                                         fv, fs, fr, _ = reader.read(f['image'], f['observed_at'], force=True,
                                                                     level=lvl, allow_fast=False)
@@ -1429,13 +1577,14 @@ class MeasurementCore:
                             re_frames, re_selected, re_evidence = _recheck_with_medium(frames)
                             if re_selected is not None:
                                 frames, selected, evidence = re_frames, re_selected, re_evidence
-                        elif (not recent and selected is not None and has_fast_tier
+                        elif (selected is not None and has_fast_tier
                               and not selected.get('medium_checked')
                               and selected.get('rejection_reason') is None and 'image' in selected
+                              and (not recent or selected['image'].info.get('auto_confirmed'))
                               and (previous is None or selected['value'][0] != previous[0])):
                             # Even a stable fast-tier increase can misread an edge digit (e.g. 8->3);
                             # confirm new EXP totals once with medium-tier before committing to the ledger.
-                            sel_lvl = selected['image'].info.get('detected_level', self.session.level)
+                            sel_lvl = selected['image'].info.get('detected_level', session.level)
                             try:
                                 mv, ms, mr, _ = reader.read(
                                     selected['image'], selected['observed_at'], force=True,
@@ -1498,11 +1647,11 @@ class MeasurementCore:
                                 try: save_rejected(BASE/'records'/'verification-frames', frames, evidence)
                                 except OSError as exc:
                                     details['verification_save_error'] = str(exc); log_error('확인 이미지 저장', exc)
-                        elif selected is not None and self.session.last and selected['value'][0] < self.session.last[0]:
+                        elif selected is not None and session.last and selected['value'][0] < session.last[0]:
                             try:
                                 save_conflict(BASE/'records'/'verification-frames',
-                                    getattr(self, 'last_accepted_evidence', None), frames, evidence, self.session.last,
-                                    self.session.session_id, generation)
+                                    getattr(self, 'last_accepted_evidence', None), frames, evidence, session.last,
+                                    session.session_id, generation)
                             except OSError as exc:
                                 details['verification_save_error'] = str(exc); log_error('감소 충돌 이미지 저장', exc)
                         work_seconds = max(0, time.monotonic()-cycle_started-verification_wait)
@@ -1567,44 +1716,46 @@ class MeasurementCore:
             log_error(context, exc)
 
     def save_observation(self, *, force_summary=False):
+        import records_backup
         folder = BASE/'records'
         folder.mkdir(exist_ok=True)
         path = folder/(self.session.session_id+'.csv')
         header = ['관측 시각','현재 경험치','퍼센트','사냥 초','총 획득 경험치','상태']
         temporary = path.with_suffix('.csv.tmp')
-        first_write = self.session.persisted_rows == 0
-        try:
-            if self.session.ledger_dirty:
-                with temporary.open('w', newline='', encoding='utf-8-sig') as stream:
-                    writer = csv.writer(stream)
-                    writer.writerow(header)
-                    writer.writerows(self.session.rows)
-                temporary.replace(path)
-            elif self.session.persisted_rows < len(self.session.rows):
-                fresh = not path.exists()
-                with path.open('a', newline='', encoding='utf-8-sig') as stream:
-                    writer = csv.writer(stream)
-                    if fresh: writer.writerow(header)
-                    writer.writerows(self.session.rows[self.session.persisted_rows:])
-            self.session.persisted_rows = len(self.session.rows)
-            self.session.ledger_dirty = False
-        except OSError:
-            self.session.ledger_dirty = True
-            raise
-        now = time.monotonic()
-        last_flush = getattr(self, '_last_summary_flush', None)
-        last_sid = getattr(self, '_last_summary_session', None)
-        last_started = getattr(self, '_last_summary_started', None)
-        must_flush = (
-            force_summary or first_write or self.session.ended is not None
-            or self.session.blocked or self.session.meso_dirty or self.session.exp_buffs_dirty
-            or self.session.potions_dirty
-            or last_sid != self.session.session_id
-            or last_started != self.session.started
-            or last_flush is None or now - last_flush >= self.SUMMARY_FLUSH_SECONDS
-        )
-        if must_flush:
-            self.save_summary()
+        with records_backup.RECORDS_IO_LOCK:
+            first_write = self.session.persisted_rows == 0
+            try:
+                if self.session.ledger_dirty:
+                    with temporary.open('w', newline='', encoding='utf-8-sig') as stream:
+                        writer = csv.writer(stream)
+                        writer.writerow(header)
+                        writer.writerows(self.session.rows)
+                    temporary.replace(path)
+                elif self.session.persisted_rows < len(self.session.rows):
+                    fresh = not path.exists()
+                    with path.open('a', newline='', encoding='utf-8-sig') as stream:
+                        writer = csv.writer(stream)
+                        if fresh: writer.writerow(header)
+                        writer.writerows(self.session.rows[self.session.persisted_rows:])
+                self.session.persisted_rows = len(self.session.rows)
+                self.session.ledger_dirty = False
+            except OSError:
+                self.session.ledger_dirty = True
+                raise
+            now = time.monotonic()
+            last_flush = getattr(self, '_last_summary_flush', None)
+            last_sid = getattr(self, '_last_summary_session', None)
+            last_started = getattr(self, '_last_summary_started', None)
+            must_flush = (
+                force_summary or first_write or self.session.ended is not None
+                or self.session.blocked or self.session.meso_dirty or self.session.exp_buffs_dirty
+                or self.session.potions_dirty
+                or last_sid != self.session.session_id
+                or last_started != self.session.started
+                or last_flush is None or now - last_flush >= self.SUMMARY_FLUSH_SECONDS
+            )
+            if must_flush:
+                self.save_summary()
 
     def save_summary(self):
         folder = BASE/'records'
@@ -1646,7 +1797,7 @@ class MeasurementCore:
             summary['rate_anchor'] = [round((anchor_time-self.session.started)*1000),
                                       anchor_exp-self.session.first[0]]
         import records_backup
-        with records_backup.SHARED_JSON_LOCK:
+        with records_backup.RECORDS_IO_LOCK, records_backup.SHARED_JSON_LOCK:
             records_backup.atomic_write_json(folder/(self.session.session_id+'.json'), summary)
         self._last_summary_flush = now
         self._last_summary_session = self.session.session_id

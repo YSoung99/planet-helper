@@ -22,7 +22,8 @@ class UpdatePanel:
         self.version = backend.version
         self.results = queue.SimpleQueue()
         self.release = None
-        self.busy = False
+        self._in_flight = 0
+        self._prompting = False
 
         self.dialog = QDialog(controller.window)
         self.dialog.setWindowTitle('플래닛 도우미 업데이트')
@@ -49,6 +50,18 @@ class UpdatePanel:
         QTimer.singleShot(0, self.check)
         self.refresh_buttons()
 
+    @property
+    def busy(self):
+        return self._in_flight > 0 or self._prompting
+
+    @busy.setter
+    def busy(self, value):
+        if value:
+            self._in_flight = max(1, self._in_flight)
+        else:
+            self._in_flight = 0
+            self._prompting = False
+
     def show(self):
         self.dialog.show()
         self.dialog.raise_()
@@ -60,7 +73,9 @@ class UpdatePanel:
         self.rollback_button.setEnabled(not self.busy and self.backend.can_rollback())
 
     def start(self, operation, task):
-        self.busy = True
+        if self._in_flight > 0:
+            return
+        self._in_flight += 1
         self.refresh_buttons()
         if not self.timer.isActive():
             self.timer.start(250)
@@ -88,7 +103,14 @@ class UpdatePanel:
         text = '설치가 완료되면 앱을 다시 엽니다.'
         if self.controller.running:
             text = '진행 중인 측정을 저장하고 업데이트 후 이어서 진행합니다.'
-        if QMessageBox.question(self.dialog, title, text) != QMessageBox.StandardButton.Yes:
+        self._prompting = True
+        self.refresh_buttons()
+        try:
+            answer = QMessageBox.question(self.dialog, title, text)
+        finally:
+            self._prompting = False
+            self.refresh_buttons()
+        if answer != QMessageBox.StandardButton.Yes:
             return
         self.status.setText(f'{title} 준비 중…')
 
@@ -98,11 +120,11 @@ class UpdatePanel:
         try:
             operation, value, error = self.results.get_nowait()
         except queue.Empty:
-            if not self.busy and self.timer.isActive():
+            if self._in_flight == 0 and self.timer.isActive():
                 self.timer.stop()
             return
-        self.busy = False
-        if self.results.empty() and self.timer.isActive():
+        self._in_flight = max(0, self._in_flight - 1)
+        if self._in_flight == 0 and self.results.empty() and self.timer.isActive():
             self.timer.stop()
         if error:
             tracker.log_error('업데이트 확인' if operation == 'check' else '앱 교체 준비', error)
@@ -113,23 +135,35 @@ class UpdatePanel:
             self.release, message = value
             self.status.setText(f'현재 버전 {self.version} · {message}')
             self.controller.update_button.setText('새 업데이트' if self.release else '업데이트')
+            if hasattr(self.controller, 'options_button'):
+                import display_panel
+                display_panel.sync_update_indicator(self.controller)
         else:
             self.apply(value)
         self.refresh_buttons()
 
     def apply(self, prepared):
         import records_backup
+        stop_event = getattr(self.controller, 'stop', None)
+        if stop_event is not None and stop_event.is_set():
+            self.backend.discard(prepared)
+            return
         handoff = None
         session = getattr(self.controller, 'session', None)
         if (getattr(self.controller, 'running', False) and session is not None
                 and session.first is not None and not session.blocked):
             repeat_state = getattr(getattr(self.controller, 'key_repeat', None), 'state', None)
             repeat_enabled = bool(isinstance(repeat_state, dict) and repeat_state.get('enabled', False))
+            try:
+                boot_id = tracker.current_boot_id()
+            except OSError as exc:
+                tracker.log_error('부팅 ID 확인', exc)
+                boot_id = None
             handoff = {
                 'session_id': session.session_id,
                 'baseline': list(session.first),
                 'running_before_update': True,
-                'boot_id': tracker.current_boot_id(),
+                'boot_id': boot_id,
                 'phase': 'waiting' if session.started is None else 'hunting',
                 'repeat_enabled': repeat_enabled,
             }

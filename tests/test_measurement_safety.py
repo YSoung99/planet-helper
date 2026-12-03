@@ -303,6 +303,18 @@ class MeasurementSafetyTests(unittest.TestCase):
                 self.assertFalse(app.resume_handoff(path))
             self.assertFalse(app.running)
 
+    def test_reset_replaces_session_object_and_preserves_level(self):
+        app = tracker.App.__new__(tracker.App)
+        app.session = tracker.Session(level=171)
+        app.running = False
+        app.generation = 0
+        app.value = SimpleNamespace(set=lambda *_: None)
+        app.status = SimpleNamespace(set=lambda *_: None)
+        before = app.session
+        self.assertTrue(app.reset())
+        self.assertIsNot(app.session, before)
+        self.assertEqual(app.session.level, 171)
+
 
 if __name__ == '__main__':
     unittest.main()

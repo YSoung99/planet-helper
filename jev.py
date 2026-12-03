@@ -198,6 +198,10 @@ class Arbiter:
                 return True, self.answers[key]
         return False, None
 
+    def is_busy(self, key):
+        with self.lock:
+            return self.busy == key
+
     def summary_text(self):
         with self.lock:
             enabled = self.enabled()

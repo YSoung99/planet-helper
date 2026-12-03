@@ -451,6 +451,26 @@ def build(c, config, application, level_value, repeat_bridge=KeyRepeatBridge):
     resize(c)
 
 
+def sync_update_indicator(c):
+    update_btn = getattr(c, 'update_button', None)
+    compact = getattr(c, 'compact', True)
+    has_release = getattr(getattr(c, 'updates', None), 'release', None) is not None
+    if update_btn is not None:
+        update_btn.setVisible(not compact)
+    if hasattr(c, 'options_button'):
+        if compact and update_btn is not None and has_release:
+            c.options_button.setText('설정•')
+            c.options_button.setToolTip('새 업데이트 가능 · 설정 → 도움말·권한 → 업데이트 및 롤백')
+        else:
+            c.options_button.setText('설정')
+            c.options_button.setToolTip('')
+
+
+def attach_update_button(c, button):
+    c.update_button = button
+    resize(c)
+
+
 def resize(c):
     c.title_label.setText('플래닛 도우미')
     c.mode_button.setText('상세' if c.compact else '접기')
@@ -475,7 +495,18 @@ def resize(c):
     # Detailed view shows the status beside the title; compact keeps it above the buttons.
     # The live status sits in the header: beside the title in the detailed view, and in
     # place of the title in the compact view so the narrow window needs no status row.
-    c.header_layout.insertWidget(2, c.footer, 1)
+    header_widgets = [c.title_label, c.version_label, c.footer]
+    update_btn = getattr(c, 'update_button', None)
+    if update_btn is not None:
+        header_widgets.append(update_btn)
+    header_widgets.append(c.header_pill)
+    for index, widget in enumerate(header_widgets):
+        stretch = 1 if widget is c.footer else 0
+        if c.header_layout.indexOf(widget) != index:
+            c.header_layout.removeWidget(widget)
+            c.header_layout.insertWidget(index, widget, stretch)
+        else:
+            c.header_layout.setStretch(index, stretch)
     c.title_label.setVisible(not c.compact)
     c.compact_body.setVisible(c.compact)
     c.full_body.setVisible(not c.compact)
@@ -484,6 +515,7 @@ def resize(c):
     c.time_info.setVisible(not c.compact)
     c.repeat_settings_button.setVisible(not c.compact)
     c.repeat_button.setToolTip('A·Enter 반복 입력. 자세한 설정은 상세 화면에서 열 수 있습니다.')
+    sync_update_indicator(c)
 
     apply_theme(c)
     c.window.ensurePolished()

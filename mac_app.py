@@ -116,7 +116,8 @@ class Controller(SharedController):
             self.update_button = QPushButton('업데이트')
             self.updates = UpdatePanel(self, MacUpdateBackend())
             self.update_button.clicked.connect(self.updates.show)
-            self.window.layout().itemAt(0).layout().insertWidget(1, self.update_button)
+            import display_panel
+            display_panel.attach_update_button(self, self.update_button)
             self.menu_bar.actions()[0].menu().addAction('업데이트 및 롤백', self.updates.show)
 
     def show(self):
