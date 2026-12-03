@@ -1,8 +1,8 @@
-"""Solid HUD visual tokens, native blur helpers and widgets.
+"""HUD visual tokens, native blur helpers and widgets.
 
-v1.4.51 replaced the translucent Liquid Glass look with an opaque dark/light HUD:
-the window frame follows the 배경 투명도 setting, while every card, pill and
-button is a solid surface so text stays readable over any game scene.
+Every card, pill and button is a solid surface so text stays readable over any
+game scene. In the dark theme, when the platform blurs what is behind the window,
+only the outer frame turns into glass; the light theme keeps a solid frame.
 """
 import sys
 
@@ -14,7 +14,7 @@ from PySide6.QtCore import (
     Qt,
     QVariantAnimation,
 )
-from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen
+from PySide6.QtGui import QBrush, QColor, QLinearGradient, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import QApplication, QCheckBox, QWidget
 
 VALID_THEMES = ('dark', 'light', 'system')
@@ -39,19 +39,19 @@ def _lerp_color(start, end, t):
 
 
 DARK_TOKENS = {
-    'shell_bg': (14, 19, 27),
-    'shell_border': (255, 255, 255, 30),
-    'card_neutral_bg': (23, 30, 41, 255),
-    'card_neutral_border': (40, 50, 64, 255),
-    'card_summary_bg': (18, 35, 32, 255),
-    'card_summary_border': (33, 82, 66, 255),
-    'card_summary_accent': (52, 211, 153, 255),
-    'pill_bg': (23, 30, 41, 255),
-    'pill_border': (40, 50, 64, 255),
-    'switch_off_bg': (44, 54, 68, 255),
-    'switch_on_bg': (52, 211, 153, 255),
-    'switch_off_border': (62, 75, 92, 255),
-    'switch_on_border': (110, 231, 183, 255),
+    'shell_bg': (16, 18, 22),
+    'shell_border': (255, 255, 255, 40),
+    'card_neutral_bg': (22, 24, 27, 255),
+    'card_neutral_border': (42, 46, 51, 255),
+    'card_summary_bg': (22, 24, 27, 255),
+    'card_summary_border': (42, 46, 51, 255),
+    'card_summary_accent': (198, 243, 106, 255),
+    'pill_bg': (29, 32, 35, 255),
+    'pill_border': (48, 52, 58, 255),
+    'switch_off_bg': (46, 50, 56, 255),
+    'switch_on_bg': (198, 243, 106, 255),
+    'switch_off_border': (64, 69, 76, 255),
+    'switch_on_border': (222, 250, 160, 255),
     'switch_thumb': (248, 250, 252, 255),
     'switch_thumb_edge': (226, 232, 240, 255),
     'switch_shadow': (0, 0, 0, 110),
@@ -59,56 +59,56 @@ DARK_TOKENS = {
     'switch_disabled_text': (148, 163, 184, 160),
     'text_primary': '#eef2f7',
     'text_title': '#f8fafc',
-    'text_section': '#e2e8f0',
-    'text_muted': '#a9b6c6',
-    'text_caption': '#8d9bad',
-    'text_disabled': '#5d6a7a',
-    'primary_stat': '#6ee7b7',
+    'text_section': '#e6e8eb',
+    'text_muted': '#a3a9b0',
+    'text_caption': '#8b9198',
+    'text_disabled': '#5c6269',
+    'primary_stat': '#f4f6f8',
     'stat_value': '#f8fafc',
     'metric': '#dfe6ef',
     'projected': '#8ea3b8',
     'meso': '#fcd34d',
     'eta': '#fbbf77',
     'potion': '#93c5fd',
-    'current_exp': '#6ee7b7',
+    'current_exp': '#c6f36a',
     'jev': '#c4b5fd',
-    'status_active': '#6ee7b7',
+    'status_active': '#c6f36a',
     'status_warn': '#fbbf77',
-    'status_idle': '#8d9bad',
-    'btn_bg': '#1d2531',
-    'btn_border': '#2e3a4a',
-    'btn_hover': '#263142',
-    'btn_pressed': '#2f3c50',
-    'btn_checked_bg': '#123b2f',
-    'btn_checked_fg': '#a7f3d0',
-    'btn_checked_border': '#2f8a68',
-    'btn_disabled_bg': '#151b24',
-    'btn_disabled_border': '#222b37',
-    'pill_btn_hover': '#263142',
-    'pill_btn_pressed': '#2f3c50',
-    'cta_bg': '#34d399',
-    'cta_hover': '#5ee3b0',
-    'cta_fg': '#03261a',
+    'status_idle': '#b0b6bd',
+    'btn_bg': '#1d2023',
+    'btn_border': '#30343a',
+    'btn_hover': '#262a2e',
+    'btn_pressed': '#2e3237',
+    'btn_checked_bg': '#2c3a14',
+    'btn_checked_fg': '#d9f99d',
+    'btn_checked_border': '#6b8a2a',
+    'btn_disabled_bg': '#17191c',
+    'btn_disabled_border': '#25282c',
+    'pill_btn_hover': '#262a2e',
+    'pill_btn_pressed': '#2e3237',
+    'cta_bg': '#eef0f2',
+    'cta_hover': '#ffffff',
+    'cta_fg': '#141618',
     'cta_run_bg': '#f5b762',
     'cta_run_hover': '#fbc980',
     'cta_run_fg': '#321c04',
-    'close_fg': '#a9b6c6',
-    'spin_bg': '#1d2531',
-    'spin_border': '#2e3a4a',
+    'close_fg': '#a3a9b0',
+    'spin_bg': '#1d2023',
+    'spin_border': '#30343a',
     'prompt_bg': '#2c2316',
     'prompt_fg': '#fde3b5',
     'prompt_border': '#6b4e22',
     'meso_prompt_bg': '#29260f',
     'meso_prompt_fg': '#fef08a',
     'meso_prompt_border': '#6b5f1f',
-    'menu_bg': '#161c26',
+    'menu_bg': '#17191c',
     'menu_fg': '#f1f5f9',
-    'menu_border': '#2e3a4a',
-    'menu_selected_bg': '#1d5a45',
+    'menu_border': '#30343a',
+    'menu_selected_bg': '#3a4a1c',
     'menu_selected_fg': '#ffffff',
-    'menu_disabled': '#5d6a7a',
-    'menu_sep': '#263040',
-    'divider': '#24443a',
+    'menu_disabled': '#5c6269',
+    'menu_sep': '#2a2e33',
+    'divider': '#2a2e33',
     'dialog_bg': '#161c26',
     'field_bg': '#25303d',
     'field_border': '#35465b',
@@ -141,6 +141,10 @@ DARK_TOKENS = {
     'rate_warn': '#e7b86e',
     'rate_soft_warn': '#d4b87a',
     'char_inferred': '#94a3b8',
+    'delta_up_bg': '#c6f36a',
+    'delta_up_fg': '#1b2408',
+    'delta_down_bg': '#3a2219',
+    'delta_down_fg': '#ff9a6e',
 }
 
 LIGHT_TOKENS = {
@@ -246,6 +250,10 @@ LIGHT_TOKENS = {
     'rate_warn': '#9a3412',
     'rate_soft_warn': '#b45309',
     'char_inferred': '#475569',
+    'delta_up_bg': '#d1fae5',
+    'delta_up_fg': '#065f46',
+    'delta_down_bg': '#ffedd5',
+    'delta_down_fg': '#9a3412',
 }
 
 def get_tokens(theme):
@@ -310,21 +318,43 @@ def rounded_blur_region(width, height, radius):
     return rects
 
 
-def paint_window_shell(painter, rect, radius, *, theme='dark', opacity=0.90, backend='solid'):
-    """Paint the solid HUD window frame.
+GLASS_FRAME_ALPHA = 0.5
+GLASS_BACKENDS = ('liquid', 'blur')
 
-    The frame alpha follows the 배경 투명도 setting directly on every backend; native
-    blur only softens what little shows through, it never lowers the alpha.
+
+def is_glass_frame(theme, backend):
+    return theme != 'light' and backend in GLASS_BACKENDS
+
+
+def paint_window_shell(painter, rect, radius, *, theme='dark', opacity=0.90, backend='solid'):
+    """Paint the HUD window frame.
+
+    The frame alpha follows the 배경 투명도 setting. A dark frame over native blur is
+    painted at half that alpha with a top sheen so it reads as glass; the cards on
+    top stay opaque, so only the frame and header see the blurred game.
     """
     tokens = get_tokens(theme)
     opacity = max(0.2, min(1.0, float(opacity)))
+    glass = is_glass_frame(theme, backend)
     painter.save()
     painter.setRenderHint(QPainter.RenderHint.Antialiasing)
     outer_rect = QRectF(rect).adjusted(0.5, 0.5, -0.5, -0.5)
     path = QPainterPath()
     path.addRoundedRect(outer_rect, radius, radius)
-    painter.fillPath(path, QColor(*tokens['shell_bg'], round(opacity * 255)))
-    painter.setPen(QPen(_rgba(tokens['shell_border']), 1.0))
+    alpha = opacity * (GLASS_FRAME_ALPHA if glass else 1.0)
+    painter.fillPath(path, QColor(*tokens['shell_bg'], round(alpha * 255)))
+    if glass:
+        sheen = QLinearGradient(outer_rect.topLeft(), outer_rect.bottomRight())
+        sheen.setColorAt(0.0, QColor(255, 255, 255, 38))
+        sheen.setColorAt(0.38, QColor(255, 255, 255, 0))
+        sheen.setColorAt(1.0, QColor(255, 255, 255, 12))
+        painter.fillPath(path, sheen)
+        rim = QLinearGradient(outer_rect.topLeft(), outer_rect.bottomLeft())
+        rim.setColorAt(0.0, QColor(255, 255, 255, 80))
+        rim.setColorAt(0.25, _rgba(tokens['shell_border']))
+        painter.setPen(QPen(QBrush(rim), 1.0))
+    else:
+        painter.setPen(QPen(_rgba(tokens['shell_border']), 1.0))
     painter.setBrush(Qt.BrushStyle.NoBrush)
     painter.drawPath(path)
     painter.restore()
@@ -564,6 +594,9 @@ def build_stylesheet(theme, *, compact=False):
         QLabel#currentExpLabel {{ color: {t['current_exp']}; font-weight: 600; }}
         QLabel#jevStatusLabel {{ color: {t['jev']}; font-size: 10px; font-weight: 600; }}
         QLabel#stallLabel {{ color: {t['eta']}; font-size: 10px; font-weight: 600; }}
+        QLabel#deltaBadge {{ border-radius: 5px; padding: 1px 5px; font-size: 10px; font-weight: 700; }}
+        QLabel#deltaBadge[tone="up"] {{ background: {t['delta_up_bg']}; color: {t['delta_up_fg']}; }}
+        QLabel#deltaBadge[tone="down"] {{ background: {t['delta_down_bg']}; color: {t['delta_down_fg']}; }}
 
         QPushButton {{
             background: {t['btn_bg']};

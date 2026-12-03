@@ -33,7 +33,16 @@ def _disconnect_signal(signal, slot):
         pass
 
 
-def add_stat(c, grid, row, column, title, value):
+def delta_badge(c):
+    """Hidden pill that shows how the recent 6 minutes compare with the average."""
+    badge = c.label('', 'deltaBadge')
+    badge.setProperty('tone', 'up')
+    _tabular(badge)
+    badge.hide()
+    return badge
+
+
+def add_stat(c, grid, row, column, title, value, badge=None):
     cell = QVBoxLayout()
     cell.setSpacing(1)
     heading = c.label(title, 'statCaption')
@@ -41,7 +50,15 @@ def add_stat(c, grid, row, column, title, value):
     font = value.font()
     font.setFeature(QFont.Tag('tnum'), 1)
     value.setFont(font)
-    cell.addWidget(heading)
+    if badge is None:
+        cell.addWidget(heading)
+    else:
+        top = QHBoxLayout()
+        top.setSpacing(6)
+        top.addWidget(heading)
+        top.addWidget(badge)
+        top.addStretch()
+        cell.addLayout(top)
     cell.addWidget(value)
     grid.addLayout(cell, row, column)
     return heading
@@ -193,7 +210,8 @@ def build(c, config, application, level_value, repeat_bridge=KeyRepeatBridge):
     c.compact_average = c.label('—', 'kvValue')
     c.compact_recent_minute = c.label('—', 'kvValue')
     add_stat(c, grid, 0, 0, '사냥 시간', c.compact_time)
-    c.compact_six_heading = add_stat(c, grid, 0, 1, '최근 6분 획득', c.compact_recent_six)
+    c.compact_six_badge = delta_badge(c)
+    c.compact_six_heading = add_stat(c, grid, 0, 1, '최근 6분 획득', c.compact_recent_six, c.compact_six_badge)
     compact_divider = QFrame()
     compact_divider.setObjectName('divider')
     compact_divider.setFixedHeight(1)
@@ -235,7 +253,8 @@ def build(c, config, application, level_value, repeat_bridge=KeyRepeatBridge):
     c.recent_six = c.label('—', 'primaryStat')
     add_stat(c, hero, 0, 0, '사냥 시간', c.timer_label)
     add_stat(c, hero, 0, 1, '누적 분당 평균', c.minute_label)
-    c.six_heading = add_stat(c, hero, 0, 2, '최근 6분 획득', c.recent_six)
+    c.six_badge = delta_badge(c)
+    c.six_heading = add_stat(c, hero, 0, 2, '최근 6분 획득', c.recent_six, c.six_badge)
     hero_divider = QFrame()
     hero_divider.setObjectName('divider')
     hero_divider.setFixedHeight(1)

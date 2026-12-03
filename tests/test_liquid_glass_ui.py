@@ -366,6 +366,28 @@ class LiquidGlassWidgetAndThemeTests(unittest.TestCase):
             c.on_system_theme_changed()
             self.assertEqual(c.resolved_theme, 'dark')
 
+    def test_only_a_blurred_dark_frame_turns_into_glass(self):
+        from PySide6.QtCore import QRect
+        from PySide6.QtGui import QImage, QPainter
+
+        def center_alpha(theme, backend):
+            image = QImage(200, 120, QImage.Format.Format_ARGB32_Premultiplied)
+            image.fill(0)
+            painter = QPainter(image)
+            liquid_glass.paint_window_shell(
+                painter, QRect(0, 0, 200, 120), 14, theme=theme, opacity=0.9, backend=backend,
+            )
+            painter.end()
+            return image.pixelColor(100, 60).alpha()
+
+        solid = center_alpha('dark', 'solid')
+        self.assertAlmostEqual(solid, round(0.9 * 255), delta=1)
+        for backend in liquid_glass.GLASS_BACKENDS:
+            glass = center_alpha('dark', backend)
+            self.assertLess(glass, solid * 0.6)
+            self.assertGreater(glass, solid * 0.4)
+            self.assertEqual(center_alpha('light', backend), center_alpha('light', 'solid'))
+
     def test_glass_switch_behaves_like_qcheckbox_and_renders(self):
         c = self.c
         self.assertIsInstance(c.auto_checkbox, QCheckBox)

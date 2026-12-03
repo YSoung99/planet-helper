@@ -693,6 +693,7 @@ class SharedController(MenuAndSettingsMixin, MesoAndProbesMixin, JevMixin, track
         six_heading = '최근 6분 획득'
         six_tip = '사냥 시간 기준 최근 6분 획득량'
         projected = False
+        badge_text, badge_tone = '', 'up'
         one = session.hunt_gain(60, now) if hunted >= 60 else None
         six = session.hunt_gain(360, now) if hunted >= 60 else None
         if one is None or six is None:
@@ -713,8 +714,9 @@ class SharedController(MenuAndSettingsMixin, MesoAndProbesMixin, JevMixin, track
             if not projected and rate['status'] == 'ready' and rate['cumulative']:
                 change = six_value/(rate['cumulative']*6)-1
                 if abs(change) >= .05:
-                    six_heading += f" {'▲' if change > 0 else '▼'}{abs(change)*100:.0f}%"
-                    six_tip += f' · 누적 평균보다 {abs(change)*100:.0f}% {"높음" if change > 0 else "낮음"}'
+                    badge_tone = 'up' if change > 0 else 'down'
+                    badge_text = f"{'▲' if change > 0 else '▼'} {abs(change)*100:.0f}%"
+                    six_tip +=f' · 누적 평균보다 {abs(change)*100:.0f}% {"높음" if change > 0 else "낮음"}'
             info = '사냥 시간 기준 · 10초마다 갱신'
             if projected:
                 info += f' · 6분은 {int(six[1]//60)}분 기준 예상'
@@ -731,6 +733,14 @@ class SharedController(MenuAndSettingsMixin, MesoAndProbesMixin, JevMixin, track
             style = f'color: {projected_color};' if projected else ''
             if widget.styleSheet() != style:
                 widget.setStyleSheet(style)
+        for badge in (self.six_badge, self.compact_six_badge):
+            badge.setText(badge_text)
+            badge.setToolTip(six_tip)
+            if badge.property('tone') != badge_tone:
+                badge.setProperty('tone', badge_tone)
+                badge.style().unpolish(badge)
+                badge.style().polish(badge)
+            badge.setVisible(bool(badge_text))
 
     def update_repeat(self, state):
         enabled = bool(state.get('enabled'))

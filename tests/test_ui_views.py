@@ -515,6 +515,40 @@ class ViewTests(unittest.TestCase):
         self.assertEqual(c.session.gap_gain, 0)
         self.assertIn('172,680,532', c.current_label.text())
 
+    def test_six_minute_badge_shows_change_against_the_average(self):
+        c = self.c
+        session = c.session
+        session.accept((172680132,42.55),0)
+        session.accept((172680132,42.55),1)
+        exp = 172680132
+        for stamp in range(2,368,5):
+            exp += 100
+            session.accept((exp,42.55),stamp)
+        with patch('time.monotonic',return_value=367):
+            c.poll()
+        # Steady pace: the recent 6 minutes match the average, so no badge.
+        self.assertTrue(c.six_badge.isHidden())
+        self.assertTrue(c.compact_six_badge.isHidden())
+        for stamp in range(372,728,5):
+            exp += 300
+            session.accept((exp,42.55),stamp)
+        with patch('time.monotonic',return_value=727):
+            c.poll()
+        self.assertEqual(c.six_heading.text(), '최근 6분 획득')
+        for badge in (c.six_badge, c.compact_six_badge):
+            self.assertFalse(badge.isHidden())
+            self.assertEqual(badge.property('tone'), 'up')
+            self.assertTrue(badge.text().startswith('▲ '))
+            self.assertIn('누적 평균보다', badge.toolTip())
+        self.assertEqual(c.six_badge.text(), c.compact_six_badge.text())
+        for stamp in range(732,1088,5):
+            exp += 20
+            session.accept((exp,42.55),stamp)
+        with patch('time.monotonic',return_value=1087):
+            c.poll()
+        self.assertEqual(c.six_badge.property('tone'), 'down')
+        self.assertTrue(c.six_badge.text().startswith('▼ '))
+
     def test_both_views_show_the_same_time_and_six_minute_statistics(self):
         c = self.c
         session = c.session
