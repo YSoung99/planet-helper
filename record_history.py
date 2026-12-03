@@ -472,15 +472,23 @@ def by_memo(rows):
                   key=lambda item: -item[1])
 
 
-def by_memo_detailed(rows):
-    """Weighted per-minute EXP and hourly meso per hunting spot."""
-    rows = list(comparable(rows))
+UNKNOWN_SPOT = '사냥터 미기록'
+
+
+def _spot_entry(name, group):
+    gained, active, count, meso_sum, meso_sec, meso_count, best = group
+    return (name, gained*60/active, active, count,
+            (meso_sum*3600/meso_sec if meso_sec > 0 else None), meso_count, best)
+
+
+def _spot_groups(rows, wanted):
+    """Time-weighted sums per spot for rows whose memo test equals `wanted` (True: has a memo)."""
+    rows = [row for row in comparable(rows) if bool(row['memo']) == wanted and row['rate_seconds'] > 0]
     names = spot_spellings(row['memo'] for row in rows)
     groups = {}
     for row in rows:
-        if not row['memo']: continue
-        name = names[spot_key(row['memo'])]
-        gained, active, count, meso_sum, meso_sec, meso_count = groups.get(name, (0, 0.0, 0, 0, 0.0, 0))
+        name = names[spot_key(row['memo'])] if wanted else UNKNOWN_SPOT
+        gained, active, count, meso_sum, meso_sec, meso_count, best = groups.get(name, (0, 0.0, 0, 0, 0.0, 0, 0))
         meso_val = row.get('meso')
         meso_duration = row.get('meso_seconds') or row.get('active', 0)
         if meso_val is not None and meso_duration > 0:
@@ -488,12 +496,23 @@ def by_memo_detailed(rows):
             meso_sec += meso_duration
             meso_count += 1
         groups[name] = (gained+row['rate_gain'], active+row['rate_seconds'], count+1,
-                        meso_sum, meso_sec, meso_count)
-    return sorted((
-        (memo, gained*60/active, active, count,
-         (meso_sum*3600/meso_sec if meso_sec > 0 else None), meso_count)
-        for memo, (gained, active, count, meso_sum, meso_sec, meso_count) in groups.items()
-    ), key=lambda item: -item[1])
+                        meso_sum, meso_sec, meso_count, max(best, row['per_minute']))
+    return groups
+
+
+def by_memo_detailed(rows):
+    """(spot, EXP/min, hunting seconds, count, meso/hour, meso count, best session EXP/min), best first.
+
+    EXP/min and meso/hour are weighted by hunting time (total gained / total time), not an average of rates.
+    """
+    groups = _spot_groups(rows, True)
+    return sorted((_spot_entry(name, group) for name, group in groups.items()), key=lambda item: -item[1])
+
+
+def unknown_spot(rows):
+    """The same entry for records without a spot memo (old records, unread minimap), or None."""
+    groups = _spot_groups(rows, False)
+    return _spot_entry(UNKNOWN_SPOT, groups[UNKNOWN_SPOT]) if groups else None
 
 
 def known_characters(base=None):
@@ -867,8 +886,8 @@ def spot_ranking_table(*, theme='dark'):
                              index.data())
             painter.restore()
 
-    table = QTableWidget(0, 6)
-    table.setHorizontalHeaderLabels(['#', '사냥터', '분당 EXP', '시간당 메소', '사냥 시간', '횟수'])
+    table = QTableWidget(0, 7)
+    table.setHorizontalHeaderLabels(['#', '사냥터', '분당 EXP', '시간당 메소', '사냥 시간', '횟수', '최고 분당'])
     table.verticalHeader().setVisible(False)
     table.setAlternatingRowColors(True); table.setShowGrid(False)
     table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
@@ -880,22 +899,33 @@ def spot_ranking_table(*, theme='dark'):
     return table
 
 
-def fill_spot_ranking(table, entries):
-    """entries: (name, per_minute, active, count, meso_per_hour, meso_count)."""
+def fill_spot_ranking(table, entries, unknown=None):
+    """entries: (name, per_minute, active, count, meso_per_hour, meso_count, best_per_minute).
+
+    An entry named `unknown` (records without a spot) is shown last, unranked and marked so it cannot be merged."""
     from PySide6.QtCore import Qt
     from PySide6.QtWidgets import QTableWidgetItem
-    top = max((rate for _, rate, _, _, _, _ in entries), default=0) or 1
-    table.setRowCount(len(entries))
-    for index, (name, rate, active, count, meso_hour, meso_count) in enumerate(entries):
+    entries = list(entries)
+    shown = entries + ([unknown] if unknown else [])
+    top = max((entry[1] for entry in entries), default=0) or 1
+    table.setRowCount(len(shown))
+    for index, (name, rate, active, count, meso_hour, meso_count, best) in enumerate(shown):
+        is_unknown = bool(unknown) and index == len(entries)
         meso_text = '—' if meso_hour is None else f'{meso_hour:+,.0f}'
-        cells = [str(index+1), name, f'{rate:,.0f}', meso_text, clock(active), str(count)]
+        cells = ['' if is_unknown else str(index+1), name, f'{rate:,.0f}', meso_text, clock(active), str(count),
+                 f'{best:,.0f}']
         for column, text in enumerate(cells):
             item = QTableWidgetItem(text)
+            if is_unknown:
+                item.setData(Qt.ItemDataRole.UserRole+1, True)
+                if column == 1:
+                    item.setToolTip('사냥터 메모가 없는 기록이에요 (이전 버전 기록 · 미니맵을 못 읽은 기록). '
+                                    '기록 탭에서 사냥터를 적으면 여기서 빠져요.')
             if column == 2:
                 item.setData(Qt.ItemDataRole.UserRole, rate/top)
             if column == 3 and meso_hour is not None:
                 item.setToolTip(f'메소 확인 기록 {meso_count}건 가중 평균 (시간당 {meso_hour:+,.0f} 메소)')
-            if column in (0, 3, 4, 5):
+            if column in (0, 3, 4, 5, 6):
                 item.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
             table.setItem(index, column, item)
 
@@ -1267,9 +1297,9 @@ def build_dialog(controller):
     spot_bar.addWidget(spot_exp_btn); spot_bar.addWidget(spot_meso_btn); spot_bar.addStretch()
     spot_layout.addLayout(spot_bar)
     spot_layout.addWidget(spot_table, 1)
-    spot_hint = QLabel('띄어쓰기만 다른 사냥터 이름은 하나로 묶어요. 사냥터 메모를 적은 기록만 나와요. '
-                       '오타로 갈라진 사냥터는 여러 줄을 고른 뒤 오른쪽 클릭해 합칠 수 있어요.')
-    spot_hint.setObjectName('hint'); spot_layout.addWidget(spot_hint)
+    spot_hint = QLabel('띄어쓰기만 다른 사냥터 이름은 하나로 묶어요. 분당·시간당은 사냥 시간 가중 평균이고 \'최고 분당\'은 한 번의 기록 중 최고예요. '
+                       '오타로 갈라진 사냥터는 여러 줄을 고른 뒤 오른쪽 클릭해 합칠 수 있어요. 메모가 없는 기록은 맨 아래 \'사냥터 미기록\'에 따로 모여요.')
+    spot_hint.setObjectName('hint'); spot_hint.setWordWrap(True); spot_layout.addWidget(spot_hint)
     tabs.addTab(spot_page, '사냥터별')
     level_table = ranking_table('레벨', theme=theme); level_table.setColumnHidden(0, True)
     level_page = QWidget(); level_layout = QVBoxLayout(level_page); level_layout.setContentsMargins(0, 10, 0, 0)
@@ -1281,7 +1311,7 @@ def build_dialog(controller):
         ranked = by_memo_detailed(rows)
         if spot_sort == 'meso':
             ranked = sorted(ranked, key=lambda item: (item[4] is None, -(item[4] or 0), -item[1]))
-        fill_spot_ranking(spot_table, ranked)
+        fill_spot_ranking(spot_table, ranked, unknown_spot(rows))
         tabs.setTabText(1, f'사냥터별 {len(ranked)}')
 
     def set_chart_mode(mode):
@@ -1361,7 +1391,7 @@ def build_dialog(controller):
         picked = []
         for index in sorted({index.row() for index in spot_table.selectionModel().selectedRows()}):
             name_item, count_item = spot_table.item(index, 1), spot_table.item(index, 5)
-            if name_item is not None and name_item.text():
+            if name_item is not None and name_item.text() and not name_item.data(Qt.ItemDataRole.UserRole+1):
                 count = int(count_item.text()) if count_item is not None and count_item.text().isdigit() else 0
                 picked.append((name_item.text(), count))
         return sorted(picked, key=lambda item: -item[1])
