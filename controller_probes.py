@@ -295,20 +295,33 @@ class MesoAndProbesMixin:
                     f'{info["recent_delta"]:+,} (시간당 {info["recent_per_hour"]:+,.0f})')
         return ' · '.join(parts), tip
 
-    def _append_compact_potion(self, text, tip, delta=None):
+    def _potion_low_supply(self, now):
+        session = self.session
+        active = session.active_elapsed(now) if session.started is not None else None
+        return session.potions.low_supply(active)
+
+    def _append_compact_potion(self, text, tip, delta=None, now=None):
         potions_state = self.session.potions
         used = potions_state.total_used()
         if not potions_state.items or used <= 0:
             return text, tip
         cost = potions_state.total_cost()
-        if cost > 0:
+        low = self._potion_low_supply(now) if now is not None else None
+        if low is not None:
+            # Running out matters more mid-hunt than the running cost, which moves to the tooltip.
+            text += f' · ⚠ {low[0]} {potions.format_minutes(low[1])}'
+        elif cost > 0:
             text += f' · 물약 -{meso.format_short(cost, signed=False)}'
+        else:
+            text += f' · 포션 {used:,}개'
+        if cost > 0:
             extra = f'포션 소모 {used:,}개 (-{cost:,} 메소)'
             if delta is not None:
                 extra += f' · 물약비 제외 순메소 {delta - cost:+,}'
         else:
-            text += f' · 포션 {used:,}개'
             extra = f'포션 소모 {used:,}개'
+        if low is not None:
+            extra += f' · {low[0]} 약 {potions.format_minutes(low[1])} 뒤 바닥'
         tip = (tip + '\n' + extra) if tip else extra
         return text, tip
 
@@ -319,7 +332,7 @@ class MesoAndProbesMixin:
             current = balance.end if balance.end is not None else self.meso_confirmation.current
             prefix = f'메소 {current:,}' if current is not None else '메소'
             return self._append_compact_potion(
-                f'{prefix} · 재확인 중', '원본과 흑백 판독이 달라 다시 확인 중입니다.')
+                f'{prefix} · 재확인 중', '원본과 흑백 판독이 달라 다시 확인 중입니다.', now=now)
         if info is not None and info['delta'] is not None:
             delta_str = meso.format_short(info['delta'])
             if info['ready']:
@@ -331,27 +344,27 @@ class MesoAndProbesMixin:
             else:
                 text = f'메소 {delta_str} · 구간 {_clock_mmss(info["seconds"] or 0)}'
             _, tip = self.meso_rate_summary(now)
-            return self._append_compact_potion(text, tip, delta=info['delta'])
+            return self._append_compact_potion(text, tip, delta=info['delta'], now=now)
         if self.running:
             if balance.source_changed:
                 return self._append_compact_potion(
                     '메소 확인 불가 · 창/캐릭터 변경',
-                    '캐릭터나 게임 창이 바뀌어 이번 메소 집계를 중단했습니다.')
+                    '캐릭터나 게임 창이 바뀌어 이번 메소 집계를 중단했습니다.', now=now)
             if balance.start is not None:
                 return self._append_compact_potion(
                     f'메소 {balance.start:,} · 변동/재확인 대기',
-                    '인벤토리를 다시 열거나 잔액이 바뀌면 순증감과 시급을 표시합니다.')
+                    '인벤토리를 다시 열거나 잔액이 바뀌면 순증감과 시급을 표시합니다.', now=now)
             return self._append_compact_potion(
                 '메소 대기 · 인벤토리 열면 측정',
-                '측정 중 언제든 인벤토리를 열면 메소 측정이 시작됩니다.')
+                '측정 중 언제든 인벤토리를 열면 메소 측정이 시작됩니다.', now=now)
         idle = getattr(self, 'idle_meso', None)
         if idle is not None:
             return self._append_compact_potion(
                 f'메소 {idle[3]:,} · 대기 중 확인됨',
-                '자동 측정 시작 시 이 잔액을 시작 기준에 바로 반영합니다.')
+                '자동 측정 시작 시 이 잔액을 시작 기준에 바로 반영합니다.', now=now)
         return self._append_compact_potion(
             '메소 대기 · 인벤토리 열면 측정',
-            '대기 중이나 측정 중 인벤토리를 열면 잔액을 읽습니다.')
+            '대기 중이나 측정 중 인벤토리를 열면 잔액을 읽습니다.', now=now)
 
     def meso_status(self, now):
         balance = self.session.meso
@@ -730,4 +743,9 @@ class MesoAndProbesMixin:
         if not text:
             text = f'포션 · 슬롯 {len(self.potion_slots)}개 인식 대기' if self.running else f'포션 · 슬롯 {len(self.potion_slots)}개 등록됨'
         self.set_card_line(label, text, visible=True)
+        tone = 'low' if self.session.potions.low_supply(active) is not None else ''
+        if label.property('tone') != tone:
+            label.setProperty('tone', tone)
+            label.style().unpolish(label)
+            label.style().polish(label)
         self._refresh_compact_meso(now)

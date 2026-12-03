@@ -32,6 +32,10 @@ _rec_engine = None
 _rec_checked = False
 _rec_lock = threading.Lock()
 ROLLBACK_WINDOW = 30.0
+# Depletion forecast: wait for a stable usage rate, then warn when a slot runs low.
+ETA_MIN_USED = 5
+ETA_MIN_SECONDS = 120.0
+LOW_SUPPLY_MINUTES = 10
 
 
 def _get_rec_engine():
@@ -373,6 +377,14 @@ def _is_digit_drop(prev, value):
     return len(val_s) < len(prev_s) and (prev_s.startswith(val_s) or prev_s.endswith(val_s))
 
 
+def format_minutes(minutes):
+    """'0분', '12분', '1시간 5분' for a depletion forecast."""
+    whole = max(0, math.floor(minutes))
+    if whole < 60:
+        return f'{whole}분'
+    return f'{whole // 60}시간 {whole % 60}분'
+
+
 def _slot_key(slot):
     """Stable identity key for a potion slot (never a list index that shifts during edits)."""
     icon = slot.get('icon')
@@ -630,14 +642,37 @@ class SessionPotions:
     def total_cost(self):
         return sum(item['used'] * item['unit_cost'] for item in self.items.values())
 
+    def minutes_left(self, active_seconds):
+        """Minutes until each slot runs out at this session's usage rate (name -> minutes)."""
+        if not active_seconds or active_seconds < ETA_MIN_SECONDS:
+            return {}
+        left = {}
+        for name, item in self.items.items():
+            if item['used'] >= ETA_MIN_USED and item['end'] is not None:
+                per_minute = item['used'] * 60.0 / active_seconds
+                left[name] = item['end'] / per_minute
+        return left
+
+    def low_supply(self, active_seconds):
+        """(name, minutes) of the slot that runs out first, when it is within the warning window."""
+        left = self.minutes_left(active_seconds)
+        if not left:
+            return None
+        name = min(left, key=left.get)
+        return (name, left[name]) if left[name] <= LOW_SUPPLY_MINUTES else None
+
     def summary_text(self, active_seconds=None):
         """One-line display summary for the main panel."""
         if not self.items:
             return ''
+        left = self.minutes_left(active_seconds)
         parts = []
         for name, item in self.items.items():
             if item['used'] > 0:
-                parts.append(f"{name} {item['used']:,}개")
+                part = f"{name} {item['used']:,}개"
+                if name in left:
+                    part += f" (남음 {item['end']:,} · 약 {format_minutes(left[name])})"
+                parts.append(part)
             elif item['end'] is not None:
                 parts.append(f"{name} 0개 (남음 {item['end']:,})")
         if not parts:

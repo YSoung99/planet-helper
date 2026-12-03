@@ -591,6 +591,7 @@ def build_stylesheet(theme, *, compact=False):
         QLabel#mesoHighlight {{ color: {t['meso']}; font-size: 10px; font-weight: 600; }}
         QLabel#etaLabel {{ color: {t['eta']}; font-size: {'10px' if compact else '11px'}; font-weight: 600; }}
         QLabel#potionLabel {{ color: {t['potion']}; font-size: 10px; font-weight: 600; }}
+        QLabel#potionLabel[tone="low"] {{ color: {t['eta']}; }}
         QLabel#currentExpLabel {{ color: {t['current_exp']}; font-weight: 600; }}
         QLabel#jevStatusLabel {{ color: {t['jev']}; font-size: 10px; font-weight: 600; }}
         QLabel#stallLabel {{ color: {t['eta']}; font-size: 10px; font-weight: 600; }}

@@ -31,6 +31,21 @@ class PotionCoreTests(unittest.TestCase):
         self.assertIsNone(conf.observe(0, 17.0))
         self.assertEqual(conf.observe(0, 19.0), 0)
 
+    def test_depletion_forecast_waits_for_a_stable_rate_and_flags_low_supply(self):
+        state = potions.SessionPotions()
+        for count in (100, 98, 96):
+            state.observe('엘릭서', count, 0, stamp=1.0)
+        self.assertEqual(state.minutes_left(600), {})  # 4 used: too few for a rate
+        state.observe('엘릭서', 50, 0, stamp=2.0)
+        self.assertEqual(state.minutes_left(60), {})  # under two minutes of hunting
+        # 50 used in 10 minutes = 5/min, 50 left -> 10 minutes
+        self.assertAlmostEqual(state.minutes_left(600)['엘릭서'], 10.0)
+        self.assertEqual(state.low_supply(600), ('엘릭서', 10.0))
+        self.assertIsNone(state.low_supply(1200))  # 2.5/min -> 20 minutes
+        self.assertIn('엘릭서 50개 (남음 50 · 약 10분)', state.summary_text(active_seconds=600))
+        self.assertEqual(potions.format_minutes(75.9), '1시간 15분')
+        self.assertEqual(potions.format_minutes(-1), '0분')
+
     def test_session_potions_counts_decreases_and_ignores_restocks(self):
         sp = potions.SessionPotions()
         self.assertTrue(sp.observe('쭈쭈바', 557, unit_cost=2300))
@@ -163,6 +178,39 @@ class PotionControllerTests(unittest.TestCase):
                 menu = c.build_context_menu(); self.addCleanup(menu.deleteLater)
                 gains = next(a for a in menu.actions() if a.text() == '메소·버프').menu()
                 self.assertIn('등록된 포션 관리 (1개)…', [a.text() for a in gains.actions()])
+            finally:
+                c.key_repeat.shutdown(); c.start_captures.close(); c._shutdown_probes()
+                c.window.hide(); c.window.deleteLater(); self.app.processEvents()
+
+
+    def test_controller_warns_when_a_potion_slot_is_about_to_run_out(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(tracker, 'BASE', Path(tmp)):
+            c = Controller(self.app, start_worker=False, restore=False)
+            c.timer.stop()
+            try:
+                roi = {'left': 0.85, 'top': 0.88, 'width': 0.04, 'height': 0.04, 'reference_aspect': 16 / 9}
+                with patch('PySide6.QtWidgets.QInputDialog.getText', return_value=('쭈쭈바', True)), \
+                        patch('PySide6.QtWidgets.QInputDialog.getInt', return_value=(2300, True)):
+                    c.apply_potion_slot(roi)
+                c.running = True
+                c.session.started = 0.0
+                stamp = 10.0
+                with patch.object(c.session, 'active_elapsed', return_value=600.0):
+                    for count in (100, 90, 80, 70, 60, 50):
+                        for _ in range(2):
+                            stamp += 2.0
+                            c.potion_results.put((c.generation, 20, stamp, [('쭈쭈바', count)]))
+                            c.apply_potion_results(stamp)
+                    self.assertEqual(c.session.potions.total_used(), 50)
+                    self.assertIn('남음 50 · 약 10분', c.potion_label.text())
+                    self.assertEqual(c.potion_label.property('tone'), 'low')
+                    self.assertIn('⚠ 쭈쭈바 10분', c.compact_meso.text())
+                    self.assertIn('뒤 바닥', c.compact_meso.toolTip())
+                with patch.object(c.session, 'active_elapsed', return_value=1200.0):
+                    c.update_potion_display(stamp)
+                    self.assertEqual(c.potion_label.property('tone'), '')
+                    self.assertNotIn('⚠', c.compact_meso.text())
+                    self.assertIn('물약 -', c.compact_meso.text())
             finally:
                 c.key_repeat.shutdown(); c.start_captures.close(); c._shutdown_probes()
                 c.window.hide(); c.window.deleteLater(); self.app.processEvents()
