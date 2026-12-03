@@ -1,12 +1,14 @@
-"""Track quickslot potion / consumable usage by potion icon image (hotkey-agnostic) or ROI.
+"""Track quickslot potion / consumable usage with zero setup.
 
-Each configured slot stores a display name, optional unit cost (meso per item), an icon template
-filename saved under ``records/potion-icons/`` (matched across the bottom-right quickslot bar
-with the top-left hotkey text and bottom digit strip masked out), and an optional fallback ROI.
+The bottom-right quickslot bar is a 2x4 grid of cells. ``locate_grid`` finds that grid from the black
+cell outlines (any window size), ``Reader.scan`` reads the count strip of every cell and treats a cell
+with a readable count as a potion candidate. Each candidate is identified by a perceptual signature of
+its icon art (hotkey label and count digits masked out), so moving the potion to another hotkey keeps
+the same identity. A candidate becomes a consumed potion once its count drops while measuring.
 
-Because matching uses only the potion artwork, moving the potion to a different hotkey or
-switching characters still tracks the exact same potion automatically—and if the potion is not
-on the quickslot bar, it is cleanly skipped instead of reading a different skill or item.
+Optional name / unit-cost overrides are stored as slots carrying that signature (``sig``). Slots made
+by the old manual region flow (icon template file + ROI) are migrated onto a signature the first time
+their icon is found on the bar, so nothing the user configured is lost.
 """
 from functools import lru_cache
 import hashlib
@@ -18,12 +20,20 @@ from pathlib import Path
 
 COUNT_RE = re.compile(r'\d{1,5}')
 MIN_SCORE = 0.80
+AUTO_MIN_SCORE = 0.90  # auto discovery reads art-heavy strips, so demand a clearly confident read
 ICON_MATCH_THRESHOLD = 0.78
 MAX_COUNT = 99_999
 MAX_SLOTS = 8
 CONFIRMATION_GAP = 12.0
 LARGE_DROP_THRESHOLD = 50
 SCAN_INTERVAL = 2.0
+GRID_ROWS, GRID_COLS = 2, 4
+GRID_MIN_SCORE = 0.30
+GRID_KEEP_RATIO = 0.75
+GRID_RETRY_SECONDS = 10.0
+MIGRATE_MIN_SCORE = 0.55
+MIGRATE_MIN_MARGIN = 0.05
+SIG_RE = re.compile(r'^[0-9a-f]{46}$')
 # Bottom-right quickslot search region (normalized x0, y0, x1, y1).
 QUICKSLOT_SEARCH = (0.68, 0.72, 1.0, 1.0)
 ICON_FILE_RE = re.compile(r'^[A-Za-z0-9._-]{1,64}\.png$')
@@ -123,7 +133,9 @@ def valid_slot(entry):
     if roi is not None:
         aspect = roi.get('reference_aspect') if isinstance(roi, dict) else None
         has_roi = bool(valid_roi(roi) and type(aspect) in (int, float) and math.isfinite(aspect) and aspect > 0)
-    if not (has_icon or has_roi):
+    sig = entry.get('sig')
+    has_sig = isinstance(sig, str) and bool(SIG_RE.fullmatch(sig))
+    if not (has_icon or has_roi or has_sig):
         return False
     ref_h = entry.get('reference_height')
     if ref_h is not None and (isinstance(ref_h, bool) or not isinstance(ref_h, (int, float)) or not (100 <= ref_h <= 10000)):
@@ -145,6 +157,8 @@ def clean_slots(entries):
             }
             if isinstance(entry.get('icon'), str) and ICON_FILE_RE.fullmatch(entry['icon']):
                 cleaned['icon'] = entry['icon']
+            if isinstance(entry.get('sig'), str) and SIG_RE.fullmatch(entry['sig']):
+                cleaned['sig'] = entry['sig']
             if entry.get('reference_height') is not None:
                 cleaned['reference_height'] = int(round(entry['reference_height']))
             roi = entry.get('roi')
@@ -283,6 +297,192 @@ def crop_digit_strip(frame, roi):
     return _box_digit_strip(frame, pixel_rect(roi, frame.width, frame.height))
 
 
+# ---- automatic quickslot discovery -------------------------------------------------------------
+
+@lru_cache(maxsize=64)
+def _grid_template(pitch):
+    """Signed template of the 2x4 cells: dark just outside every cell edge (+), light just inside it (-).
+
+    Returns (template, origin_offset, cell_w, cell_h); cells sit `pitch` px apart (cell ~0.9 of pitch).
+    """
+    import cv2
+    import numpy as np
+
+    cw, ch = int(round(pitch * 0.90)), int(round(pitch * 0.91))
+    band = 2
+    margin = band + 1
+    width = int(round((GRID_COLS - 1) * pitch)) + cw + 2 * margin
+    height = int(round((GRID_ROWS - 1) * pitch)) + ch + 2 * margin
+    outside = np.zeros((height, width), np.float32)
+    inside = np.zeros_like(outside)
+    for row in range(GRID_ROWS):
+        for col in range(GRID_COLS):
+            x0, y0 = margin + int(round(col * pitch)), margin + int(round(row * pitch))
+            cv2.rectangle(outside, (x0 - band, y0 - band), (x0 + cw - 1 + band, y0 + ch - 1 + band), 1, -1)
+            cv2.rectangle(inside, (x0, y0), (x0 + cw - 1, y0 + ch - 1), 1, -1)
+            cv2.rectangle(inside, (x0 + band, y0 + band), (x0 + cw - 1 - band, y0 + ch - 1 - band), 0, -1)
+            cv2.rectangle(outside, (x0, y0), (x0 + cw - 1, y0 + ch - 1), 0, -1)
+    template = outside / outside.sum() - inside / inside.sum()
+    return template.astype(np.float32), margin, cw, ch
+
+
+def _dark_mask(frame, box):
+    import numpy as np
+    x0, y0, x1, y1 = box
+    gray = np.asarray(frame.crop((x0, y0, x1, y1)).convert('L'))
+    return (gray <= 40).astype(np.float32)
+
+
+def locate_grid(frame):
+    """Find the bottom-right 2x4 quickslot grid; returns (x, y, pitch, cell_w, cell_h, score) or None.
+
+    The black outline around every cell is the anchor, so the search works for any window size and for
+    bars that are not flush with the screen edge. Coarse search at half resolution, then a full-res refine.
+    """
+    import cv2
+    import numpy as np
+
+    fw, fh = frame.size
+    ox, oy = int(fw * 0.5), int(fh * 0.68)
+    dark = _dark_mask(frame, (ox, oy, fw, fh))
+    step = 2
+    small = cv2.resize(dark, None, fx=1 / step, fy=1 / step, interpolation=cv2.INTER_AREA)
+    best = None
+    for pitch in range(max(6, int(fh * 0.040) // step), int(fh * 0.075) // step + 1):
+        template = _grid_template(pitch)[0]
+        th, tw = template.shape
+        if th >= small.shape[0] or tw >= small.shape[1]:
+            continue
+        response = cv2.matchTemplate(small, template, cv2.TM_CCORR)
+        # The bar hugs the lower-right corner of the game screen.
+        right_ok = ox + (np.arange(response.shape[1]) + tw) * step >= fw * 0.80
+        bottom_ok = oy + (np.arange(response.shape[0]) + th) * step >= fh * 0.93
+        response[~bottom_ok, :] = -1.0
+        response[:, ~right_ok] = -1.0
+        _, value, _, loc = cv2.minMaxLoc(response)
+        if best is None or value > best[0]:
+            best = (value, pitch, loc)
+    if best is None or best[0] < GRID_MIN_SCORE:
+        return None
+    _, coarse_pitch, (lx, ly) = best
+    margin = 6
+    best = None
+    for pitch in (coarse_pitch * step + delta / 2 for delta in range(-4, 5)):
+        template, off, cw, ch = _grid_template(pitch)
+        th, tw = template.shape
+        x0, y0 = max(0, ox + lx * step - margin), max(0, oy + ly * step - margin)
+        x1, y1 = min(fw, ox + lx * step + tw + margin), min(fh, oy + ly * step + th + margin)
+        if x1 - x0 < tw or y1 - y0 < th:
+            continue
+        response = cv2.matchTemplate(_dark_mask(frame, (x0, y0, x1, y1)), template, cv2.TM_CCORR)
+        _, value, _, loc = cv2.minMaxLoc(response)
+        if best is None or value > best[0]:
+            best = (value, pitch, x0 + loc[0] + off, y0 + loc[1] + off, cw, ch)
+    if best is None or best[0] < GRID_MIN_SCORE:
+        return None
+    value, pitch, gx, gy, cw, ch = best
+    return gx, gy, pitch, cw, ch, float(value)
+
+
+def grid_score(frame, grid):
+    """Outline score of a previously located grid on this frame (cheap re-check)."""
+    import cv2
+    gx, gy, pitch, _, _, _ = grid
+    template, off, _, _ = _grid_template(pitch)
+    th, tw = template.shape
+    x0, y0 = gx - off, gy - off
+    if x0 < 0 or y0 < 0 or x0 + tw > frame.width or y0 + th > frame.height:
+        return 0.0
+    response = cv2.matchTemplate(_dark_mask(frame, (x0, y0, x0 + tw, y0 + th)), template, cv2.TM_CCORR)
+    return float(response[0, 0])
+
+
+def grid_cells(grid):
+    """Row-major pixel boxes (x, y, w, h) of the quickslot cells."""
+    gx, gy, pitch, cw, ch, _ = grid
+    return [(gx + int(round(col * pitch)), gy + int(round(row * pitch)), cw, ch)
+            for row in range(GRID_ROWS) for col in range(GRID_COLS)]
+
+
+def cell_digit_strip(cell):
+    """Count strip of one cell (RGB), or None when it holds no digit-like glyphs.
+
+    Count digits are white strokes hugging a black outline, starting at the cell's left edge. A strip
+    without such strokes in its left part (empty cell, skill art, the "줍기" button) is not read at all.
+    Saturated icon art is whitened so a potion bottle next to the digits is not misread as text.
+    """
+    import cv2
+    import numpy as np
+    from PIL import Image
+
+    top = round(cell.height * 0.60)
+    strip = np.asarray(cell.convert('RGB').crop((0, top, cell.width, cell.height))).copy()
+    white = strip.min(axis=2) >= 200
+    black = strip.max(axis=2) <= 80
+    stroke = white & (cv2.dilate(black.astype(np.uint8), np.ones((3, 3), np.uint8)) > 0)
+    left = stroke[:int(strip.shape[0] * 0.6), :max(4, int(cell.width * 0.3))]
+    if int(left.sum()) < 10:
+        return None
+    hsv = cv2.cvtColor(strip, cv2.COLOR_RGB2HSV)
+    strip[(hsv[:, :, 1] >= 90) & (hsv[:, :, 2] >= 60)] = 255
+    # Digits are left-aligned: dropping the right edge removes frame/art bits that read as stray letters.
+    return Image.fromarray(strip[:, :int(strip.shape[1] * 0.93)])
+
+
+SIG_VIVID_MIN = 0.06
+
+
+def _block_bits(mask, grid=8, threshold=0.2):
+    """Pack an 8x8 block-coverage bitmap of a boolean mask into 16 hex digits."""
+    import cv2
+    import numpy as np
+    cover = cv2.resize(mask.astype(np.float32), (grid, grid), interpolation=cv2.INTER_AREA)
+    return f"{int(''.join('1' if v >= threshold else '0' for v in (cover >= threshold).ravel()), 2):016x}"
+
+
+def icon_signature(cell):
+    """Hotkey- and count-independent identity of a cell's icon (46 hex digits).
+
+    Layout: vivid-art block map (16) + hue histogram (12) + dark-outline block map with the hotkey label
+    and the count digits masked out (16) + vivid fraction (2). Count digits and the white hotkey label are
+    not saturated, so they never enter the vivid parts; the outline map is the fallback for white or gray
+    items such as the white potion.
+    """
+    import cv2
+    import numpy as np
+
+    rgb = np.asarray(cell.convert('RGB'))
+    hsv = cv2.cvtColor(rgb, cv2.COLOR_RGB2HSV)
+    vivid = (hsv[:, :, 1] >= 90) & (hsv[:, :, 2] >= 60)
+    height, width = vivid.shape
+    hist = np.bincount((hsv[:, :, 0][vivid].astype(int) * 12) // 180, minlength=12)[:12].astype(np.float32)
+    hue = ''.join(f'{int(v):x}' for v in np.round(hist / max(1.0, hist.max()) * 15))
+    dark = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY) < 70
+    dark[:int(height * 0.38), :int(width * 0.70)] = False  # hotkey label
+    dark[int(height * 0.50):, :int(width * 0.85)] = False  # count digits
+    fraction = f'{min(255, int(vivid.mean() * 255)):02x}'
+    return _block_bits(vivid) + hue + _block_bits(dark) + fraction
+
+
+def same_icon(a, b):
+    """True when two signatures describe the same potion art (tolerates scaling noise, not other colors)."""
+    if a == b:
+        return True
+    if not (SIG_RE.fullmatch(a or '') and SIG_RE.fullmatch(b or '')):
+        return False
+    vivid_a, vivid_b = int(a[44:], 16) / 255 >= SIG_VIVID_MIN, int(b[44:], 16) / 255 >= SIG_VIVID_MIN
+    if vivid_a != vivid_b:
+        return False
+    if vivid_a:
+        shape = bin(int(a[:16], 16) ^ int(b[:16], 16)).count('1')
+        hue = sum(abs(int(x, 16) - int(y, 16)) for x, y in zip(a[16:28], b[16:28]))
+        return shape <= 12 and hue <= 14
+    outline_a, outline_b = int(a[28:44], 16), int(b[28:44], 16)
+    if min(bin(outline_a).count('1'), bin(outline_b).count('1')) < 4:
+        return False  # almost no art to compare: do not merge unrelated items
+    return bin(outline_a ^ outline_b).count('1') <= 8
+
+
 def _judge_potion(arbiter, crop, first, second):
     """Quietly break a 2-way OCR disagreement on a suspicious potion reading via JEV.
 
@@ -305,7 +505,7 @@ def _judge_potion(arbiter, crop, first, second):
     return None, True
 
 
-def _recognize_count(crop, ocr_fn=None, *, arbiter=None, prev_value=None):
+def _recognize_count(crop, ocr_fn=None, *, arbiter=None, prev_value=None, min_score=MIN_SCORE):
     """Internal count recognizer returning (value_or_None, pending_jev_bool)."""
     import numpy as np
     from PIL import Image, ImageOps
@@ -332,7 +532,7 @@ def _recognize_count(crop, ocr_fn=None, *, arbiter=None, prev_value=None):
     scale = 2 if is_native else max(2, min(4, round(66 / max(1, inner.height))))
     enlarged = inner.resize((inner.width * scale, inner.height * scale), Image.Resampling.LANCZOS)
     padded_w = ImageOps.expand(enlarged, border=12, fill=(255, 255, 255))
-    val_w = _parse_lines(run_ocr(padded_w))
+    val_w = _parse_lines(run_ocr(padded_w), min_score)
     suspicious = (
         val_w is not None and prev_value is not None
         and (val_w == 0 or (prev_value - val_w) >= LARGE_DROP_THRESHOLD or _is_digit_drop(prev_value, val_w))
@@ -340,7 +540,7 @@ def _recognize_count(crop, ocr_fn=None, *, arbiter=None, prev_value=None):
     if val_w is not None and not suspicious:
         return val_w, False
     padded_g = ImageOps.expand(enlarged, border=12, fill=(128, 128, 128))
-    val_g = _parse_lines(run_ocr(padded_g))
+    val_g = _parse_lines(run_ocr(padded_g), min_score)
     if val_w is None:
         return val_g, False
     if val_g is None or val_g == val_w:
@@ -356,12 +556,12 @@ def recognize_count(crop, ocr_fn=None, *, arbiter=None, prev_value=None):
     return _recognize_count(crop, ocr_fn=ocr_fn, arbiter=arbiter, prev_value=prev_value)[0]
 
 
-def _parse_lines(lines):
+def _parse_lines(lines, min_score=MIN_SCORE):
     if not lines:
         return None
     text = ''.join(str(t) for t, _ in lines).strip().replace(',', '').replace(' ', '')
     scores = [float(s) for _, s in lines]
-    if not scores or min(scores) < MIN_SCORE:
+    if not scores or min(scores) < min_score:
         return None
     if not COUNT_RE.fullmatch(text):
         return None
@@ -433,7 +633,10 @@ class SlotConfirmation:
 
 
 class Reader:
-    """Icon-matching + hash-cached quickslot reader; skips matching & OCR when pixels are unchanged."""
+    """Quickslot reader: auto-discovers counted cells (``scan``); legacy manual slots via ``read_slots``.
+
+    Both paths skip matching & OCR when the relevant pixels are unchanged.
+    """
 
     def __init__(self, ocr_fn=None, base=None, *, arbiter=None):
         self.ocr_fn = ocr_fn
@@ -444,6 +647,17 @@ class Reader:
         self._last_boxes = {}  # slot_key -> (frame_size, box, full_slot_digest)
         self._miss_cache = {}  # slot_key -> (frame_size, search_digest)
         self._last_values = {}  # slot_key -> last valid int reading
+        # auto discovery state
+        self._lock = threading.Lock()
+        self._grid = None          # (frame_size, grid, score)
+        self._grid_failed = None   # (frame_size, monotonic time of the last failed search)
+        self._cell_cache = {}      # cell index -> (size, digest, value)
+        self._cell_values = {}     # cell index -> last valid int reading
+        self._identities = []      # discovery order: {'sig', 'number', 'value', 'cell'}
+        self._next_number = 1
+        self._last_scan = None
+        self._bindings = []        # (legacy icon filename, sig) waiting for the controller to persist
+        self._bind_miss = {}       # legacy icon filename -> (frame size, cell digests) of the last failed try
 
     def reset(self):
         self._cache.clear()
@@ -451,6 +665,170 @@ class Reader:
         self._last_boxes.clear()
         self._miss_cache.clear()
         self._last_values.clear()
+        self._cell_cache.clear()
+        self._cell_values.clear()
+        self._bind_miss.clear()
+        self._last_scan = None
+
+    def take_bindings(self):
+        """Legacy-slot icon -> signature bindings found since the last call (to be saved in the settings)."""
+        with self._lock:
+            found, self._bindings = self._bindings, []
+        return found
+
+    def known_potions(self, slots=()):
+        """[{'sig', 'name', 'auto', 'value'}] for every potion candidate seen so far (discovery order)."""
+        names = self._name_resolver(slots)
+        return [{'sig': item['sig'], 'name': names(item), 'auto': not self._slot_for(item['sig'], slots),
+                 'value': item['value']} for item in list(self._identities)]
+
+    @staticmethod
+    def _slot_for(sig, slots):
+        for slot in slots:
+            if slot.get('sig') and same_icon(slot['sig'], sig):
+                return slot
+        return None
+
+    def _name_resolver(self, slots):
+        taken = {slot['name'] for slot in slots}
+
+        def resolve(item):
+            slot = self._slot_for(item['sig'], slots)
+            if slot is not None:
+                return slot['name']
+            number = item['number']
+            while f'물약 {number}' in taken:
+                number += 1
+            return f'물약 {number}'
+        return resolve
+
+    def _identity_for(self, sig, cell_index, value):
+        for item in self._identities:
+            if same_icon(item['sig'], sig):
+                item['value'], item['cell'] = value, cell_index
+                return item
+        item = {'sig': sig, 'number': self._next_number, 'value': value, 'cell': cell_index}
+        self._next_number += 1
+        self._identities.append(item)
+        return item
+
+    def _ensure_grid(self, frame):
+        """Cached quickslot grid; re-searched only when its outlines vanished (throttled)."""
+        cached = self._grid
+        if cached is not None and cached[0] == frame.size:
+            if grid_score(frame, cached[1]) >= max(GRID_MIN_SCORE, cached[2] * GRID_KEEP_RATIO):
+                return cached[1]
+            self._grid = None
+        failed = self._grid_failed
+        now = time.monotonic()
+        if failed is not None and failed[0] == frame.size and now - failed[1] < GRID_RETRY_SECONDS:
+            return None
+        grid = locate_grid(frame)
+        if grid is None:
+            self._grid_failed = (frame.size, now)
+            return None
+        self._grid_failed = None
+        self._grid = (frame.size, grid, grid[5])
+        return grid
+
+    def scan(self, frame, slots=(), stamp=None):
+        """Auto-discover potion candidates on the quickslot bar.
+
+        Returns [(name, count)] for every cell with a readable count, or None when the previous scan
+        was less than SCAN_INTERVAL ago (nothing new to report). Names come from user overrides
+        (slots carrying a signature) or "물약 N" in discovery order.
+        """
+        if stamp is not None and self._last_scan is not None and 0 <= stamp - self._last_scan < SCAN_INTERVAL * 0.9:
+            return None
+        if stamp is not None:
+            self._last_scan = stamp
+        grid = self._ensure_grid(frame)
+        if grid is None:
+            return []
+        counted = []  # (cell index, box, cell image, value)
+        for index, box in enumerate(grid_cells(grid)):
+            x, y, w, h = box
+            cell = frame.crop((x, y, x + w, y + h)).convert('RGB')
+            strip = cell_digit_strip(cell)
+            if strip is None:
+                self._cell_cache.pop(index, None)
+                continue
+            digest = hashlib.blake2b(strip.tobytes(), digest_size=16).digest()
+            cached = self._cell_cache.get(index)
+            if cached is not None and cached[0] == strip.size and cached[1] == digest:
+                value = cached[2]
+            else:
+                # The previous count follows the icon, not the hotkey cell, so moving a potion is no "drop".
+                known = next((i for i in self._identities if same_icon(i['sig'], icon_signature(cell))), None)
+                value, pending = _recognize_count(
+                    strip, ocr_fn=self.ocr_fn, arbiter=self.arbiter,
+                    prev_value=known['value'] if known else self._cell_values.get(index),
+                    min_score=AUTO_MIN_SCORE,
+                )
+                if value is not None:
+                    self._cell_values[index] = value
+                if value is not None or not pending:
+                    self._cell_cache[index] = (strip.size, digest, value)
+            if value is not None:
+                counted.append((index, box, cell, value))
+        self._migrate_legacy(frame, slots, counted)
+        names = self._name_resolver(slots)
+        return [(names(self._identity_for(icon_signature(cell), index, value)), value)
+                for index, _, cell, value in counted]
+
+    def _migrate_legacy(self, frame, slots, counted):
+        """Bind old manual slots (icon template, no signature) to the counted cell that shows that icon."""
+        import cv2
+        import numpy as np
+        from PIL import Image
+
+        legacy = [slot for slot in slots if slot.get('icon') and not slot.get('sig')]
+        if not legacy or not counted:
+            return
+        digests = tuple(hashlib.blake2b(cell.tobytes(), digest_size=8).digest() for _, _, cell, _ in counted)
+        taken = set()
+        for slot in legacy:
+            icon = slot['icon']
+            if self._bind_miss.get(icon) == (frame.size, digests):
+                continue
+            template = self._load_template(icon)
+            if template is None:
+                continue
+            scores = []
+            for _, (bx, by, bw, bh), cell, _ in counted:
+                pad = max(4, bw // 8)
+                region = np.asarray(frame.crop((max(0, bx - pad), max(0, by - pad),
+                                                min(frame.width, bx + bw + pad), min(frame.height, by + bh + pad))).convert('RGB'))
+                best = -1.0
+                for factor in (0.7, 0.75, 0.8, 0.85, 0.9, 0.95, 1.0, 1.05, 1.1):
+                    # scale the stored template so it is about one cell wide, then try a few sizes around it
+                    tw = max(10, round(bw * factor))
+                    th = max(10, round(template.height * tw / max(1, template.width)))
+                    if tw >= region.shape[1] or th >= region.shape[0]:
+                        continue
+                    tmpl = np.asarray(template.resize((tw, th), Image.Resampling.LANCZOS))
+                    result = cv2.matchTemplate(region, tmpl, cv2.TM_CCOEFF_NORMED, mask=icon_mask(tw, th))
+                    best = max(best, float(np.nan_to_num(result.max(), nan=-1.0)))
+                scores.append(best)
+            # The art must also have the same color mix (guards a lone counted cell of another potion).
+            template_sig = icon_signature(template.resize(counted[0][2].size, Image.Resampling.LANCZOS))
+            for pos, (_, _, cell, _) in enumerate(counted):
+                cell_sig = icon_signature(cell)
+                hue_gap = sum(abs(int(x, 16) - int(y, 16)) for x, y in zip(template_sig[16:28], cell_sig[16:28]))
+                if hue_gap > 24:
+                    scores[pos] = -1.0
+            order = sorted(range(len(scores)), key=scores.__getitem__, reverse=True)
+            top = order[0]
+            runner_up = scores[order[1]] if len(order) > 1 else -1.0
+            if (scores[top] < MIGRATE_MIN_SCORE or scores[top] - runner_up < MIGRATE_MIN_MARGIN
+                    or counted[top][0] in taken):
+                self._bind_miss[icon] = (frame.size, digests)
+                continue
+            taken.add(counted[top][0])
+            sig = icon_signature(counted[top][2])
+            slot['sig'] = sig  # visible to this scan's name resolution; the controller persists it
+            with self._lock:
+                self._bindings.append((icon, sig))
 
     def _load_template(self, filename):
         if filename in self._templates:
@@ -572,6 +950,7 @@ class SessionPotions:
                 if (isinstance(name, str) and name and type(used) is int and used >= 0
                         and type(cost) is int and cost >= 0):
                     self.items[name] = {
+                        'auto': entry.get('auto') is True,
                         'start': entry.get('start') if type(entry.get('start')) is int else None,
                         'end': entry.get('end') if type(entry.get('end')) is int else None,
                         'used': used,
@@ -579,19 +958,24 @@ class SessionPotions:
                         'restocks': entry.get('restocks', 0) if type(entry.get('restocks')) is int else 0,
                     }
 
-    def observe(self, name, value, unit_cost=0, *, stamp=None):
-        """Record a confirmed slot count; returns True if usage or state changed."""
+    def observe(self, name, value, unit_cost=0, *, stamp=None, auto=False):
+        """Record a confirmed slot count; returns True if usage or state changed.
+
+        ``auto`` marks an auto-discovered candidate: it stays out of the summary until its count drops.
+        """
         if value is None or value < 0:
             return False
         unit_cost = max(0, int(unit_cost or 0))
         entry = self.items.get(name)
         if entry is None:
             self.items[name] = {
-                'start': value, 'end': value, 'used': 0,
+                'auto': bool(auto), 'start': value, 'end': value, 'used': 0,
                 'unit_cost': unit_cost, 'restocks': 0,
             }
             return True
         changed = False
+        if entry.get('auto') and not auto:
+            entry['auto'] = False  # the user named it since
         if entry['unit_cost'] != unit_cost:
             entry['unit_cost'] = unit_cost
             changed = True
@@ -629,6 +1013,15 @@ class SessionPotions:
                     del self._restock_times[:-64]
             return True
         return changed
+
+    def rename(self, old, new):
+        """Rename a tracked potion (keeps order and history); False when impossible."""
+        if old == new or old not in self.items or new in self.items:
+            return False
+        self.items = {(new if name == old else name): item for name, item in self.items.items()}
+        if old in self._recent_drops:
+            self._recent_drops[new] = self._recent_drops.pop(old)
+        return True
 
     def has_restock_near(self, stamp, window=60.0):
         """True if any potion restock was confirmed within ``window`` seconds of ``stamp``."""
@@ -668,6 +1061,8 @@ class SessionPotions:
         left = self.minutes_left(active_seconds)
         parts = []
         for name, item in self.items.items():
+            if item.get('auto') and item['used'] <= 0:
+                continue  # a counted cell that has not been consumed yet is only a candidate
             if item['used'] > 0:
                 part = f"{name} {item['used']:,}개"
                 if name in left:
@@ -693,6 +1088,7 @@ class SessionPotions:
         items = []
         for name, item in self.items.items():
             items.append({
+                **({'auto': True} if item.get('auto') else {}),
                 'name': name,
                 'start': item['start'],
                 'end': item['end'],

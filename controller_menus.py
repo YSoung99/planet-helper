@@ -294,9 +294,8 @@ class MenuAndSettingsMixin:
         if getattr(self, 'meso_region', None) is not None:
             gains.addAction('메소 자동 탐색으로 되돌리기', self.clear_meso_region)
         gains.addSeparator()
-        gains.addAction('포션 슬롯 추가 (영역 지정)…', self.select_potion_slot)
-        if getattr(self, 'potion_slots', None):
-            gains.addAction(f'등록된 포션 관리 ({len(self.potion_slots)}개)…', self.manage_potion_slots)
+        gains.addAction('포션 이름·가격 설정…', self.manage_potion_slots)
+        gains.addAction('포션 수동 추가 (고급 · 영역 지정)…', self.select_potion_slot)
         gains.addSeparator()
         gains.addAction('메소 큰 변동 기준 금액', self.meso_threshold_settings)
         gains.addAction('이번 측정의 큰 메소 변동 분류…', self.classify_meso_change)
@@ -426,17 +425,32 @@ class MenuAndSettingsMixin:
         self.update_meso_display(self._monotonic())
 
     def manage_potion_slots(self):
-        slots = list(getattr(self, 'potion_slots', ()))
-        if not slots:
-            self.status.set('등록된 포션 슬롯이 없어요')
+        """Name / unit-cost overrides for auto-detected potions (and removal of saved overrides)."""
+        import potions
+        slots = [dict(slot) for slot in getattr(self, 'potion_slots', ())]
+        reader = self.potion_reader
+        discovered = reader.known_potions(slots)
+        if not slots and not discovered:
+            self.status.set('아직 인식된 포션이 없어요 · 측정 중 게임 화면 우하단에 포션이 보이면 자동으로 나타나요')
             return
         dialog = QDialog(self.window)
-        dialog.setWindowTitle('등록된 포션 슬롯 관리')
+        dialog.setWindowTitle('포션 이름·가격 설정')
         dialog.setStyleSheet(liquid_glass.build_dialog_stylesheet(liquid_glass.dialog_theme(self)))
         layout = QVBoxLayout(dialog)
-        layout.addWidget(QLabel('단축키 포션 슬롯의 개당 가격을 수정하거나 삭제할 수 있어요.'))
+        layout.addWidget(QLabel('자동 인식된 포션에 이름과 개당 가격을 붙일 수 있어요. 안 해도 그대로 계산돼요.'))
         rows_box = QVBoxLayout()
         layout.addLayout(rows_box)
+
+        def rows():
+            """(slot index or None, sig or None, name, cost, count) for every override and unnamed candidate."""
+            result = []
+            for idx, slot in enumerate(slots):
+                seen = next((d for d in discovered if slot.get('sig') and potions.same_icon(slot['sig'], d['sig'])), None)
+                result.append((idx, slot.get('sig'), slot['name'], slot.get('unit_cost', 0), seen['value'] if seen else None))
+            for item in discovered:
+                if not any(slot.get('sig') and potions.same_icon(slot['sig'], item['sig']) for slot in slots):
+                    result.append((None, item['sig'], item['name'], 0, item['value']))
+            return result
 
         def rebuild():
             while rows_box.count():
@@ -448,33 +462,39 @@ class MenuAndSettingsMixin:
                         sub = item.layout().takeAt(0)
                         if sub.widget():
                             sub.widget().deleteLater()
-            if not slots:
-                rows_box.addWidget(QLabel('등록된 포션 슬롯이 없어요.'))
-                return
-            for idx, slot in enumerate(slots):
+            for idx, sig, name, cost, count in rows():
                 row = QHBoxLayout()
-                cost = slot.get('unit_cost', 0)
-                info = QLabel(f"{idx + 1}. {slot['name']} · 개당 {cost:,} 메소" if cost else f"{idx + 1}. {slot['name']} · 단가 미지정")
-                row.addWidget(info, 1)
-                edit_btn = QPushButton('단가 수정')
-                del_btn = QPushButton('삭제')
+                stock = f' · 남은 {count:,}개' if count is not None else ''
+                price = f'개당 {cost:,} 메소' if cost else '단가 미지정'
+                row.addWidget(QLabel(f'{name} · {price}{stock}'), 1)
+                edit_btn = QPushButton('이름·단가 수정')
 
-                def edit_cost(i=idx):
+                def edit(i=idx, s=sig, current=name, current_cost=cost):
+                    new_name, ok = QInputDialog.getText(dialog, '포션 이름', '이 포션의 이름', text=current)
+                    if not ok:
+                        return
+                    new_name = ' '.join(new_name.split())[:24] or current
                     val, ok = QInputDialog.getInt(
-                        dialog, '포션 단가 수정', f"{slots[i]['name']} 1개당 가격 (메소, 0=미계산)",
-                        int(slots[i].get('unit_cost', 0)), 0, 10**9)
-                    if ok:
-                        slots[i] = dict(slots[i], unit_cost=val)
-                        rebuild()
-
-                def remove_slot(i=idx):
-                    slots.pop(i)
+                        dialog, '포션 단가', f'{new_name} 1개당 가격 (메소, 0=미계산)', int(current_cost), 0, 10**9)
+                    if not ok:
+                        return
+                    if i is not None:
+                        slots[i] = dict(slots[i], name=new_name, unit_cost=val)
+                    elif s:
+                        slots.append({'name': new_name, 'unit_cost': val, 'sig': s})
                     rebuild()
 
-                edit_btn.clicked.connect(lambda _=False, fn=edit_cost: fn())
-                del_btn.clicked.connect(lambda _=False, fn=remove_slot: fn())
+                edit_btn.clicked.connect(lambda _=False, fn=edit: fn())
                 row.addWidget(edit_btn)
-                row.addWidget(del_btn)
+                if idx is not None:
+                    del_btn = QPushButton('삭제')
+
+                    def remove(i=idx):
+                        slots.pop(i)
+                        rebuild()
+
+                    del_btn.clicked.connect(lambda _=False, fn=remove: fn())
+                    row.addWidget(del_btn)
                 rows_box.addLayout(row)
 
         rebuild()
@@ -488,17 +508,24 @@ class MenuAndSettingsMixin:
         actions.addWidget(cancel_btn)
         layout.addLayout(actions)
         if dialog.exec() == QDialog.DialogCode.Accepted:
-            import potions
+            old_names = {d['sig']: d['name'] for d in reader.known_potions(self.potion_slots)}
             kept_icons = {s.get('icon') for s in slots if s.get('icon')}
             for old in getattr(self, 'potion_slots', ()):
                 if old.get('icon') and old['icon'] not in kept_icons:
                     potions.delete_icon(old['icon'], tracker.BASE)
             self.potion_slots = list(slots)
-            self.potion_reader = potions.Reader(arbiter=self.jev_arbiter)
-            self.potion_confirmations = {}
+            reader.reset()
+            # Keep today's usage under the new name instead of starting a second entry.
+            for d in reader.known_potions(self.potion_slots):
+                before = old_names.get(d['sig'])
+                if before and before != d['name'] and self.session.potions.rename(before, d['name']):
+                    if before in self.potion_confirmations:
+                        self.potion_confirmations[d['name']] = self.potion_confirmations.pop(before)
+                    self.session.potions_dirty = True
             self.save_config()
             self.update_potion_display(self._monotonic())
-            self.status.set(f'포션 슬롯 {len(self.potion_slots)}개 저장됨' if self.potion_slots else '포션 슬롯 모두 삭제됨')
+            named = sum(1 for slot in self.potion_slots if slot.get('sig') or slot.get('icon'))
+            self.status.set(f'포션 설정 {named}개 저장됨' if self.potion_slots else '포션 설정 모두 삭제됨 · 자동 이름 사용')
 
     def show_history(self):
         existing = getattr(self, 'history_dialog', None)

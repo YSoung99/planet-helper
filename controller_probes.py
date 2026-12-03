@@ -555,9 +555,15 @@ class MesoAndProbesMixin:
             try:
                 slots = list(getattr(self, 'potion_slots', ()))
                 reader = self.potion_reader
-                if slots and window is not None and map_name.available():
-                    readings = reader.read_slots(frame, slots)
-                    self.potion_results.put((generation, window, stamp, readings))
+                if window is not None and map_name.available():
+                    # Zero-setup path: find counted quickslot cells (rate-limited inside the reader).
+                    readings = reader.scan(frame, slots, stamp)
+                    # Advanced fallback: manually added slots that only have a region (no icon image).
+                    region_only = [slot for slot in slots if slot.get('roi') and not slot.get('icon') and not slot.get('sig')]
+                    if region_only:
+                        readings = (readings or []) + reader.read_slots(frame, region_only)
+                    if readings is not None:
+                        self.potion_results.put((generation, window, stamp, readings))
             except Exception as exc:
                 tracker.log_error('포션 소모 판독', exc)
         finally:
@@ -702,6 +708,8 @@ class MesoAndProbesMixin:
     def apply_potion_results(self, now):
         session = self.session
         slots = {slot['name']: slot.get('unit_cost', 0) for slot in getattr(self, 'potion_slots', ())}
+        if self.potion_reader.take_bindings():
+            self.save_config()  # old manual slots were matched to their icon on the bar; keep that link
         while not self.potion_results.empty():
             generation, window, stamp, readings = self.potion_results.get_nowait()
             if not self.running or generation != self.generation or window is None:
@@ -710,16 +718,16 @@ class MesoAndProbesMixin:
             if self.potion_source != source:
                 self.potion_source = source
                 self.potion_confirmations = {}
+            self.potion_candidates = sum(1 for _, raw_val in readings if raw_val is not None)
             for name, raw_val in readings:
-                if name not in slots:
-                    continue
                 conf = self.potion_confirmations.get(name)
                 if conf is None:
                     conf = potions.SlotConfirmation()
                     self.potion_confirmations[name] = conf
                 confirmed = conf.observe(raw_val, stamp)
                 if confirmed is not None:
-                    session.potions_dirty |= session.potions.observe(name, confirmed, slots[name], stamp=stamp)
+                    session.potions_dirty |= session.potions.observe(
+                        name, confirmed, slots.get(name, 0), stamp=stamp, auto=name not in slots)
         if (self.running and session.potions_dirty and session.rows and not session.ledger_dirty
                 and now - self.potion_last_flush >= 10):
             self.potion_last_flush = now
@@ -733,15 +741,14 @@ class MesoAndProbesMixin:
         label = getattr(self, 'potion_label', None)
         if label is None:
             return
-        has_slots = bool(getattr(self, 'potion_slots', ())) or bool(self.session.potions.items)
-        if not has_slots:
+        active = self.session.active_elapsed(now) if self.session.started is not None else None
+        text = self.session.potions.summary_text(active_seconds=active)
+        if not text and self.running:
+            text = f'포션 자동 인식 · {getattr(self, "potion_candidates", 0)}개'
+        if not text:
             self.set_card_line(label, '', visible=False)
             self._refresh_compact_meso(now)
             return
-        active = self.session.active_elapsed(now) if self.session.started is not None else None
-        text = self.session.potions.summary_text(active_seconds=active)
-        if not text:
-            text = f'포션 · 슬롯 {len(self.potion_slots)}개 인식 대기' if self.running else f'포션 · 슬롯 {len(self.potion_slots)}개 등록됨'
         self.set_card_line(label, text, visible=True)
         tone = 'low' if self.session.potions.low_supply(active) is not None else ''
         if label.property('tone') != tone:

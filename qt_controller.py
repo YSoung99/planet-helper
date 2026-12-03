@@ -452,6 +452,7 @@ class SharedController(MenuAndSettingsMixin, MesoAndProbesMixin, JevMixin, track
         self.potion_reader = potions.Reader(arbiter=self.jev_arbiter)
         self.potion_results = queue.SimpleQueue()
         self.potion_confirmations = {}
+        self.potion_candidates = 0
         self.potion_source = None
         self.potion_last_flush = float('-inf')
         self._probe_executor = None
@@ -908,8 +909,7 @@ class SharedController(MenuAndSettingsMixin, MesoAndProbesMixin, JevMixin, track
                 potions.delete_icon(old['icon'], tracker.BASE)
         self.potion_slots = [s for s in self.potion_slots if s['name'] != name]
         self.potion_slots.append(slot_entry)
-        self.potion_reader = potions.Reader(arbiter=self.jev_arbiter)
-        self.potion_confirmations = {}
+        self.potion_reader.reset()
         self.save_config()
         self.update_potion_display(self._monotonic())
         mode_hint = '아이콘 자동 추적' if 'icon' in slot_entry else '고정 영역'
