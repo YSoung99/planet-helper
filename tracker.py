@@ -26,7 +26,7 @@ RESOURCES = Path(getattr(sys, '_MEIPASS', Path(__file__).resolve().parent))
 BASE = Path(os.environ.get('PLANET_EXP_DATA_DIR') or (
     Path.home()/'Library'/'Application Support'/'Maple Planet Helper Auto Trial'
     if sys.platform == 'darwin' else Path(__file__).resolve().parent))
-APP_VERSION = '1.4.53'
+APP_VERSION = '1.4.54'
 MAX_BOUNDARY_GAP = 10.0
 BURNING_MAX_LEVEL = 120  # Planet Up & Up grants one bonus level, capped at 120.
 HUNT_WINDOW_KEEP = 420.0  # hunting seconds of gain points kept for the 1·6 minute windows
@@ -504,6 +504,10 @@ class LineReader:
     """Reuse a verified result only for byte-identical pixels, at most 5 seconds."""
     FAST_MIN_SCORE = .90
     CROSS_MIN_SCORE = .88
+    # A failed fast-tier vote still runs the full medium path, costing about twice
+    # medium alone. After repeated misses on this HUD, read medium-only for a while.
+    FAST_MISS_LIMIT = 2
+    FAST_SKIP_READS = 60
 
     def __init__(self, engine):
         self.engine = engine
@@ -514,6 +518,18 @@ class LineReader:
         self.last_readings = []
         self.cached_readings = []
         self.arbiter = None
+        self.fast_misses = 0
+        self.fast_skip = 0
+        self.last_medium_only = False
+
+    def _fast_outcome(self, won):
+        if won:
+            self.fast_misses = 0
+            return
+        self.fast_misses += 1
+        if self.fast_misses >= self.FAST_MISS_LIMIT:
+            self.fast_misses = 0
+            self.fast_skip = self.FAST_SKIP_READS
 
     def judged(self, image, key, readings):
         """Two confident readings that both fit the level total: let JEV pick one for these pixels.
@@ -547,24 +563,32 @@ class LineReader:
         key = (image.mode, image.size, image.tobytes(), level)
         if not force and allow_fast and key == self.key and self.result is not None and observed_at-self.cached_at < 5:
             self.last_readings = list(self.cached_readings)
+            self.last_medium_only = False
             return (*self.result, True)
+        use_fast = allow_fast and self.fast_skip == 0
+        if allow_fast and self.fast_skip:
+            self.fast_skip -= 1
+        self.last_medium_only = not use_fast
         if self.native is not None:
             native_unsupported = False
             try:
                 value, score, raw, self.last_readings = self.native(
-                    image.convert('RGB'), EXP_TABLE.get(level), allow_fast=allow_fast)
+                    image.convert('RGB'), EXP_TABLE.get(level), allow_fast=use_fast)
             except TypeError:
-                if allow_fast:
+                if use_fast:
                     value, score, raw, self.last_readings = self.native(
                         image.convert('RGB'), EXP_TABLE.get(level))
                 else:
                     native_unsupported = True
             if not native_unsupported:
                 result = (value, score, raw)
+                owner = getattr(self.native, '__self__', None)
+                scored = getattr(owner, 'last_scored_readings', None)
+                if use_fast and level in EXP_TABLE and isinstance(scored, list):
+                    # Rust records medium readings only when the fast-tier vote failed.
+                    self._fast_outcome(not scored)
                 if value is None:
                     total = EXP_TABLE.get(level)
-                    owner = getattr(self.native, '__self__', None)
-                    scored = getattr(owner, 'last_scored_readings', None)
                     if (isinstance(scored, list) and scored
                             and [text for text, _ in scored] == self.last_readings[:len(scored)]):
                         parsed_readings = [(parse(text, total), var_score, text) for text, var_score in scored]
@@ -616,7 +640,7 @@ class LineReader:
             return (parse(raw, total), min(scores) if len(scores) else 0, raw)
 
         fast_readings = []
-        if allow_fast and self.fast is not None and total:
+        if use_fast and self.fast is not None and total:
             first = run_variant(self.fast, rgb_image, scale=2, border=10)
             fast_readings.append(first)
             labelled = bool(re.match(r'^EXP[.:]?(?=\d)', re.sub(r'\s+', '', first[2]), re.IGNORECASE))
@@ -637,7 +661,9 @@ class LineReader:
                 result = (value, min(entry[1] for entry in matching), matching[0][2])
                 self.key, self.result, self.cached_at = key, result, observed_at
                 self.cached_readings = list(self.last_readings)
+                self._fast_outcome(True)
                 return (*result, False)
+            self._fast_outcome(False)
 
         readings = []
         def recognize(prepared):
@@ -1502,6 +1528,7 @@ class MeasurementCore:
                                     prior = session.last
                                 if (allow_fast and prior is not None and value is not None
                                         and value[0] < prior[0]
+                                        and not getattr(reader, 'last_medium_only', False)
                                         and (getattr(reader, 'native', None) is not None
                                              or getattr(reader, 'fast', None) is not None)):
                                     # Fast mobile OCR can misread a bar-edge digit (e.g. 8 -> 3) as a tiny
@@ -1513,7 +1540,8 @@ class MeasurementCore:
                                     except TypeError:
                                         pass
                                 variants=list(reader.last_readings)
-                                medium_checked = (not allow_fast) or decrease_rechecked
+                                medium_checked = ((not allow_fast) or decrease_rechecked
+                                                  or bool(getattr(reader, 'last_medium_only', False)))
                             return dict(image=image,value=value,score=score,raw=raw,reused=reused,
                                         capture_context=capture_context,
                                         rejection_reason='blank' if blank else 'covered' if orange>.02 else None,

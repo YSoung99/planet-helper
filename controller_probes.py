@@ -532,7 +532,10 @@ class MesoAndProbesMixin:
                 tracker.log_error('경험치 버프 판독', exc)
             try:
                 if map_name.available():
-                    observation = hunt_activity.read(frame, self.hunt_activity_cache)
+                    rewards = self.reusable_rewards(generation, stamp)
+                    observation = hunt_activity.read(frame, self.hunt_activity_cache, rewards=rewards)
+                    if rewards is None and not observation.interrupted:
+                        self.hunt_rewards_read = (generation, stamp, observation.rewards)
                     self.hunt_activity_results.put((generation, stamp, observation))
             except Exception as exc:
                 tracker.log_error('사냥 신호 판독', exc)
@@ -546,6 +549,15 @@ class MesoAndProbesMixin:
                 tracker.log_error('포션 소모 판독', exc)
         finally:
             self.hunt_activity_lock.release()
+
+    def reusable_rewards(self, generation, stamp):
+        """Last reward types while EXP is still rising and they are fresh, else None (read again)."""
+        activity, last = self.hunt_activity, self.hunt_rewards_read
+        if (last is None or last[0] != generation or activity.generation != generation
+                or not 0 <= stamp - activity.gained <= hunt_activity.OBSERVATION_LIMIT
+                or not 0 <= stamp - last[1] < hunt_activity.REWARD_REFRESH):
+            return None
+        return last[2]
 
     def character_read_needed(self, generation, window, now):
         return (generation, window) != self.character_source or now >= self.character_recheck_at

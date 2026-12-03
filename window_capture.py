@@ -109,7 +109,12 @@ def cgimage_to_pil(captured, quartz, image_module):
     except TypeError:
         view = bytes(data)
     if len(view) < stride * height:
-        return None
+        # A CGImageCreateWithImageInRect crop keeps the parent's row stride and
+        # its buffer ends right after the last cropped pixel. Pad the final row
+        # instead of falling back to a slow PNG round-trip on every tick.
+        if len(view) != stride * (height - 1) + width * 4:
+            return None
+        view = bytes(view) + bytes(stride * height - len(view))
     return image_module.frombytes('RGB', (width, height), view, 'raw', mode, stride, 1)
 
 

@@ -5,6 +5,9 @@ import re
 
 SCAN_INTERVAL = 2.0
 OBSERVATION_LIMIT = 8.0
+# While EXP keeps rising the reward log only changes the status wording, so it is
+# re-read at most this often then. The dialog header is still checked every scan.
+REWARD_REFRESH = 10.0
 REWARD = re.compile(r'(경험치|메소)를얻었습니다\(?\+([\d,]+)')
 
 
@@ -25,12 +28,13 @@ class Observation:
     interrupted: bool = False
 
 
-def read(frame, cache=None):
+def read(frame, cache=None, *, rewards=None):
     """Read one full game frame.
 
     ``cache`` (a dict owned by one caller) keeps the last OCR result for each
     crop. OCR is deterministic for identical pixels, so a byte-identical crop
     reuses that result instead of running recognition again.
+    ``rewards``, when given, is reported instead of reading the reward log.
     """
     import hashlib
     import numpy as np
@@ -61,6 +65,8 @@ def read(frame, cache=None):
             if score >= .85 and '투명도형찾기' in re.sub(r'\s+', '', text):
                 return Observation(frozenset(), interrupted=True)
 
+    if rewards is not None:
+        return Observation(frozenset(rewards))
     crop = frame.crop((round(width*.715), round(height*.67), width, round(height*.88)))
     return Observation(reward_types(recognized('rewards', crop, True)))
 

@@ -13,6 +13,9 @@ from qt_controller import (SharedController, Value, LevelValue, TrackerWindow, S
 
 def native_overlay(widget, level=3):
     """Qt owns the event loop; Cocoa only supplies Space membership."""
+    from PySide6.QtGui import QGuiApplication
+    if QGuiApplication.platformName() != 'cocoa':
+        return  # e.g. offscreen diagnostics: winId() is not an NSView pointer there
     import objc
     from AppKit import (NSWindowCollectionBehaviorCanJoinAllSpaces,
                         NSWindowCollectionBehaviorFullScreenAuxiliary)

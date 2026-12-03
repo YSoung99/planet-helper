@@ -425,6 +425,7 @@ class SharedController(MenuAndSettingsMixin, MesoAndProbesMixin, JevMixin, track
         self.buff_last_flush = float('-inf')
         self.hunt_activity_lock = threading.Lock()
         self.hunt_activity_cache = {}
+        self.hunt_rewards_read = None  # (generation, stamp, rewards) of the last reward-log OCR
         self.character_results = queue.SimpleQueue()
         # One JEV question at a time for every feature; nothing is sent while JEV is off.
         self.jev_arbiter = jev.Arbiter(
