@@ -521,6 +521,10 @@ class LineReader:
         self.fast_misses = 0
         self.fast_skip = 0
         self.last_medium_only = False
+        # Worker-only: re-use the native result for pixel-identical crops inside one
+        # verification burst (OCR is deterministic). 0 keeps every read independent.
+        self.native_memo_seconds = 0.0
+        self.native_memo = {}
 
     def _fast_outcome(self, won):
         if won:
@@ -571,18 +575,29 @@ class LineReader:
         self.last_medium_only = not use_fast
         if self.native is not None:
             native_unsupported = False
-            try:
-                value, score, raw, self.last_readings = self.native(
-                    image.convert('RGB'), EXP_TABLE.get(level), allow_fast=use_fast)
-            except TypeError:
-                if use_fast:
+            owner = getattr(self.native, '__self__', None)
+            memo = self.native_memo.get(use_fast) if self.native_memo_seconds else None
+            if memo is not None and memo[0] == key and 0 <= observed_at-memo[1] <= self.native_memo_seconds:
+                value, score, raw, readings, scored = memo[2:]
+                self.last_readings = list(readings)
+                if owner is not None:
+                    owner.last_scored_readings = None if scored is None else list(scored)
+            else:
+                try:
                     value, score, raw, self.last_readings = self.native(
-                        image.convert('RGB'), EXP_TABLE.get(level))
-                else:
-                    native_unsupported = True
+                        image.convert('RGB'), EXP_TABLE.get(level), allow_fast=use_fast)
+                except TypeError:
+                    if use_fast:
+                        value, score, raw, self.last_readings = self.native(
+                            image.convert('RGB'), EXP_TABLE.get(level))
+                    else:
+                        native_unsupported = True
+                if self.native_memo_seconds and not native_unsupported:
+                    scored = getattr(owner, 'last_scored_readings', None)
+                    self.native_memo[use_fast] = (key, observed_at, value, score, raw, list(self.last_readings),
+                                                  list(scored) if isinstance(scored, list) else None)
             if not native_unsupported:
                 result = (value, score, raw)
-                owner = getattr(self.native, '__self__', None)
                 scored = getattr(owner, 'last_scored_readings', None)
                 if use_fast and level in EXP_TABLE and isinstance(scored, list):
                     # Rust records medium readings only when the fast-tier vote failed.
@@ -1460,6 +1475,7 @@ class MeasurementCore:
                         if reader is None:
                             reader = LineReader(self.engine)
                             reader.arbiter = getattr(self, 'jev_arbiter', None)
+                            reader.native_memo_seconds = 2.0
                         from temporal_ocr import verify, save_rejected, save_conflict, usable_image
                         verification_wait = 0.0
 
