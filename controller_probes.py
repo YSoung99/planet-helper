@@ -196,9 +196,6 @@ class MesoAndProbesMixin:
         if hasattr(self, 'meso_rate_label'):
             if self.meso_rate_label.text() != rate_text:
                 self.meso_rate_label.setText(rate_text)
-                if not self.compact:
-                    from display_panel import refit_if_clipped
-                    refit_if_clipped(self)
             if self.meso_rate_label.toolTip() != rate_tip:
                 self.meso_rate_label.setToolTip(rate_tip)
         self._refresh_compact_meso(now)

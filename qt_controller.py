@@ -1427,6 +1427,10 @@ class SharedController(MenuAndSettingsMixin, MesoAndProbesMixin, JevMixin, track
             frame = frame.convert('RGB')
             qimage = QImage(frame.tobytes(), frame.width, frame.height, frame.width*3, QImage.Format.Format_RGB888).copy()
             self.meso_preview.setPixmap(QPixmap.fromImage(qimage).scaled(self.meso_preview.size(), Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.FastTransformation))
+        if not self.compact:
+            # Any wrapped line (level-up outlook, meso rate, potions) may have grown this tick.
+            from display_panel import refit_if_clipped
+            refit_if_clipped(self)
 
     def update_recent_button(self, now):
         available = (not self.running and self.collect_recent() and self.recent_exp.available(now)

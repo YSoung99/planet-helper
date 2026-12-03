@@ -554,11 +554,13 @@ def resize(c):
     c.window.setFixedWidth(COMPACT_WIDTH if c.compact else DETAILED_WIDTH)
     c.window.layout().activate()
     c.window.adjustSize()
-    height = c.window.sizeHint().height()
     layout = c.window.layout()
+    # sizeHint guesses a width for wrapped labels (too many or too few lines);
+    # measure them at the real width whenever the layout can.
     if layout.hasHeightForWidth():
-        # sizeHint guesses a width for wrapped labels; measure them at the real width.
-        height = max(height, layout.totalHeightForWidth(c.window.width()))
+        height = layout.totalHeightForWidth(c.window.width())
+    else:
+        height = c.window.sizeHint().height()
     c.window.setFixedHeight(max(128, height) if c.compact else height)
     screen = c.application.screenAt(c.window.pos()) or c.application.primaryScreen()
     rect = screen.availableGeometry()
