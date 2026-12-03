@@ -9,13 +9,14 @@ import sys
 from PySide6.QtCore import (
     QAbstractAnimation,
     QEasingCurve,
+    QPointF,
     QRectF,
     QSize,
     Qt,
     QVariantAnimation,
 )
-from PySide6.QtGui import QBrush, QColor, QLinearGradient, QPainter, QPainterPath, QPen
-from PySide6.QtWidgets import QApplication, QCheckBox, QWidget
+from PySide6.QtGui import QBrush, QColor, QFont, QFontMetricsF, QLinearGradient, QPainter, QPainterPath, QPen
+from PySide6.QtWidgets import QApplication, QCheckBox, QLabel, QSizePolicy, QWidget
 
 VALID_THEMES = ('dark', 'light', 'system')
 THEME_LABELS = (
@@ -41,11 +42,11 @@ def _lerp_color(start, end, t):
 DARK_TOKENS = {
     'shell_bg': (16, 18, 22),
     'shell_border': (255, 255, 255, 40),
-    'card_neutral_bg': (22, 24, 27, 255),
+    'card_neutral_bg': (20, 22, 25, 255),
     'card_neutral_border': (42, 46, 51, 255),
-    'card_summary_bg': (22, 24, 27, 255),
+    'card_summary_bg': (20, 22, 25, 255),
     'card_summary_border': (42, 46, 51, 255),
-    'card_summary_accent': (198, 243, 106, 255),
+    'card_summary_accent': (198, 243, 106, 0),
     'pill_bg': (29, 32, 35, 255),
     'pill_border': (48, 52, 58, 255),
     'switch_off_bg': (46, 50, 56, 255),
@@ -60,15 +61,15 @@ DARK_TOKENS = {
     'text_primary': '#eef2f7',
     'text_title': '#f8fafc',
     'text_section': '#e6e8eb',
-    'text_muted': '#a3a9b0',
-    'text_caption': '#8b9198',
+    'text_muted': '#aab1b9',
+    'text_caption': '#aab1b9',
     'text_disabled': '#5c6269',
     'primary_stat': '#f4f6f8',
     'stat_value': '#f8fafc',
     'metric': '#dfe6ef',
     'projected': '#8ea3b8',
-    'meso': '#fcd34d',
-    'eta': '#fbbf77',
+    'meso': '#ffd36a',
+    'eta': '#ffb066',
     'potion': '#93c5fd',
     'current_exp': '#c6f36a',
     'jev': '#c4b5fd',
@@ -141,12 +142,54 @@ DARK_TOKENS = {
     'rate_warn': '#e7b86e',
     'rate_soft_warn': '#d4b87a',
     'char_inferred': '#94a3b8',
-    'delta_up_bg': '#c6f36a',
-    'delta_up_fg': '#1b2408',
-    'delta_down_bg': '#3a2219',
-    'delta_down_fg': '#ff9a6e',
+    'delta_up_bg': 'rgba(198, 243, 106, 41)',
+    'delta_up_fg': '#c6f36a',
+    'delta_down_bg': 'rgba(255, 110, 80, 41)',
+    'delta_down_fg': '#ff8a6a',
+    'text_faint': '#737a83',
+    'accent': '#c6f36a',
+    'accent_ink': '#18210a',
+    'down': '#ff8a6a',
+    'chip_bg': 'rgba(20, 22, 25, 210)',
+    'chip_border': 'rgba(255, 255, 255, 36)',
+    'chip_warn_bg': 'rgba(60, 34, 14, 217)',
+    'chip_warn_border': 'rgba(255, 176, 102, 115)',
+    'chip_ok_border': 'rgba(198, 243, 106, 90)',
+    'seg_glass_bg': (255, 255, 255, 13),
+    'seg_glass_border': (255, 255, 255, 26),
+    'seg_on_top': 'rgba(198, 243, 106, 82)',
+    'seg_on_bottom': 'rgba(198, 243, 106, 41)',
+    'seg_on_fg': '#e7ffc0',
+    'round_bg': 'rgba(255, 255, 255, 13)',
+    'round_border': 'rgba(255, 255, 255, 26)',
+    'glass_btn_bg': 'rgba(20, 22, 25, 200)',
+    'glass_btn_border': 'rgba(255, 255, 255, 41)',
+    'glass_btn_hover': 'rgba(42, 46, 51, 225)',
+    'cta_top': '#d9ff8a',
+    'cta_bottom': '#b6e75a',
+    'cta_hover_top': '#e6ffa8',
+    'cta_hover_bottom': '#c6f36a',
+    'cta_ink': '#18210a',
+    'cta_border': 'rgba(255, 255, 255, 115)',
+    'pill_active_bg': (198, 243, 106, 255),
+    'pill_active_fg': (24, 33, 10, 255),
+    'pill_idle_bg': (255, 255, 255, 26),
+    'pill_idle_fg': (170, 177, 185, 255),
+    'pill_warn_bg': (255, 176, 102, 46),
+    'pill_warn_fg': (255, 176, 102, 255),
+    'tick_off': (255, 255, 255, 46),
+    'tick_long': (255, 255, 255, 82),
+    'tick_on': (198, 243, 106, 255),
+    'marker': (255, 255, 255, 255),
+    'marker_halo': (198, 243, 106, 90),
+    'bar_off': (255, 255, 255, 51),
+    'bar_recent': (198, 243, 106, 255),
+    'bar_low': (255, 138, 106, 255),
+    'donut_track': (255, 255, 255, 26),
+    'donut_fill': (255, 176, 102, 255),
+    'donut_text': (255, 176, 102, 255),
+    'donut_sub': (170, 177, 185, 255),
 }
-
 LIGHT_TOKENS = {
     'shell_bg': (243, 246, 250),
     'shell_border': (15, 23, 42, 46),
@@ -254,6 +297,49 @@ LIGHT_TOKENS = {
     'delta_up_fg': '#065f46',
     'delta_down_bg': '#ffedd5',
     'delta_down_fg': '#9a3412',
+    'text_faint': '#64748b',
+    'accent': '#10b981',
+    'accent_ink': '#ffffff',
+    'down': '#9a3412',
+    'chip_bg': '#ffffff',
+    'chip_border': '#cbd4e0',
+    'chip_warn_bg': '#fef3c7',
+    'chip_warn_border': '#f5c46b',
+    'chip_ok_border': '#6ee7b7',
+    'seg_glass_bg': (255, 255, 255, 255),
+    'seg_glass_border': (213, 220, 230, 255),
+    'seg_on_top': '#d1fae5',
+    'seg_on_bottom': '#d1fae5',
+    'seg_on_fg': '#065f46',
+    'round_bg': '#ffffff',
+    'round_border': '#d5dce6',
+    'glass_btn_bg': '#ffffff',
+    'glass_btn_border': '#cbd4e0',
+    'glass_btn_hover': '#f1f4f8',
+    'cta_top': '#10b981',
+    'cta_bottom': '#10b981',
+    'cta_hover_top': '#059669',
+    'cta_hover_bottom': '#059669',
+    'cta_ink': '#ffffff',
+    'cta_border': '#059669',
+    'pill_active_bg': (16, 185, 129, 255),
+    'pill_active_fg': (255, 255, 255, 255),
+    'pill_idle_bg': (226, 232, 240, 255),
+    'pill_idle_fg': (71, 85, 105, 255),
+    'pill_warn_bg': (254, 243, 199, 255),
+    'pill_warn_fg': (154, 52, 18, 255),
+    'tick_off': (15, 23, 42, 40),
+    'tick_long': (15, 23, 42, 90),
+    'tick_on': (16, 185, 129, 255),
+    'marker': (11, 19, 32, 255),
+    'marker_halo': (16, 185, 129, 80),
+    'bar_off': (15, 23, 42, 50),
+    'bar_recent': (16, 185, 129, 255),
+    'bar_low': (194, 65, 12, 255),
+    'donut_track': (15, 23, 42, 30),
+    'donut_fill': (217, 119, 6, 255),
+    'donut_text': (154, 52, 18, 255),
+    'donut_sub': (71, 85, 105, 255),
 }
 
 def get_tokens(theme):
@@ -318,7 +404,7 @@ def rounded_blur_region(width, height, radius):
     return rects
 
 
-GLASS_FRAME_ALPHA = 0.5
+GLASS_FRAME_ALPHA = 0.8
 GLASS_BACKENDS = ('liquid', 'blur')
 
 
@@ -330,7 +416,7 @@ def paint_window_shell(painter, rect, radius, *, theme='dark', opacity=0.90, bac
     """Paint the HUD window frame.
 
     The frame alpha follows the 배경 투명도 setting. A dark frame over native blur is
-    painted at half that alpha with a top sheen so it reads as glass; the cards on
+    painted at 80% of that alpha with a faint top sheen so it reads as glass; the cards on
     top stay opaque, so only the frame and header see the blurred game.
     """
     tokens = get_tokens(theme)
@@ -345,12 +431,12 @@ def paint_window_shell(painter, rect, radius, *, theme='dark', opacity=0.90, bac
     painter.fillPath(path, QColor(*tokens['shell_bg'], round(alpha * 255)))
     if glass:
         sheen = QLinearGradient(outer_rect.topLeft(), outer_rect.bottomRight())
-        sheen.setColorAt(0.0, QColor(255, 255, 255, 38))
+        sheen.setColorAt(0.0, QColor(255, 255, 255, 19))
         sheen.setColorAt(0.38, QColor(255, 255, 255, 0))
-        sheen.setColorAt(1.0, QColor(255, 255, 255, 12))
+        sheen.setColorAt(1.0, QColor(255, 255, 255, 6))
         painter.fillPath(path, sheen)
         rim = QLinearGradient(outer_rect.topLeft(), outer_rect.bottomLeft())
-        rim.setColorAt(0.0, QColor(255, 255, 255, 80))
+        rim.setColorAt(0.0, QColor(255, 255, 255, 40))
         rim.setColorAt(0.25, _rgba(tokens['shell_border']))
         painter.setPen(QPen(QBrush(rim), 1.0))
     else:
@@ -400,9 +486,9 @@ class GlassCard(QWidget):
 
 
 class GlassPillGroup(QWidget):
-    """Solid segmented container for the compact header utility actions."""
+    """Glass segmented container for the header tabs (fully rounded pill)."""
 
-    RADIUS = 9.0
+    RADIUS = 999.0
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -423,8 +509,8 @@ class GlassPillGroup(QWidget):
         radius = min(self.RADIUS, rect.height() / 2.0)
         path = QPainterPath()
         path.addRoundedRect(rect, radius, radius)
-        painter.fillPath(path, _rgba(tokens['pill_bg']))
-        painter.setPen(QPen(_rgba(tokens['pill_border']), 1.0))
+        painter.fillPath(path, _rgba(tokens['seg_glass_bg']))
+        painter.setPen(QPen(_rgba(tokens['seg_glass_border']), 1.0))
         painter.setBrush(Qt.BrushStyle.NoBrush)
         painter.drawPath(path)
 
@@ -556,60 +642,329 @@ class GlassSwitch(QCheckBox):
             painter.drawText(text_rect, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, self.text())
 
 
+class StatusPill(QLabel):
+    """Header status pill; the tone picks lime (running), glass (idle) or orange (warning)."""
+
+    def __init__(self, text='', parent=None):
+        super().__init__(text, parent)
+        self.theme = 'dark'
+        self.tone = 'idle'
+        self.setObjectName('statusPill')
+        self.setMinimumWidth(60)
+        self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
+
+    def set_tone(self, tone, theme=None):
+        theme = theme or self.theme
+        if (tone, theme) != (self.tone, self.theme):
+            self.tone, self.theme = tone, theme
+            self.update()
+
+    def sizeHint(self):
+        return QSize(self.fontMetrics().horizontalAdvance(self.text()) + 22, self.fontMetrics().height() + 8)
+
+    def minimumSizeHint(self):
+        return QSize(60, self.sizeHint().height())
+
+    def paintEvent(self, event):
+        tokens = get_tokens(self.theme)
+        key = {'active': 'pill_active', 'warn': 'pill_warn'}.get(self.tone, 'pill_idle')
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        rect = QRectF(self.rect())
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(_rgba(tokens[key + '_bg']))
+        painter.drawRoundedRect(rect, rect.height() / 2.0, rect.height() / 2.0)
+        painter.setPen(_rgba(tokens[key + '_fg']))
+        painter.setFont(self.font())
+        text = self.fontMetrics().elidedText(
+            self.text(), Qt.TextElideMode.ElideRight, max(0, self.width() - 16))
+        painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, text)
+
+
+class LevelRuler(QWidget):
+    """Level progress drawn as a tick ruler: ticks up to the progress are filled, a dot marks it."""
+
+    MARGIN = 7.0
+
+    def __init__(self, ticks=50, parent=None):
+        super().__init__(parent)
+        self.theme = 'dark'
+        self.ticks = ticks
+        self.progress = None
+        self.setAccessibleName('레벨 진행도')
+        self.setMinimumWidth(40)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self.setFixedHeight(18)
+
+    def set_theme(self, theme):
+        if self.theme != theme:
+            self.theme = theme
+            self.update()
+
+    def set_progress(self, percent):
+        if percent is not None:
+            percent = max(0.0, min(100.0, float(percent)))
+        if percent != self.progress:
+            self.progress = percent
+            self.update()
+
+    def filled_ticks(self):
+        """Number of lime ticks (tick i is lit when i / ticks * 100 <= progress)."""
+        if self.progress is None:
+            return 0
+        return sum(1 for i in range(self.ticks + 1) if i / self.ticks * 100 <= self.progress)
+
+    def sizeHint(self):
+        return QSize(160, self.height())
+
+    def paintEvent(self, event):
+        tokens = get_tokens(self.theme)
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        left, width = self.MARGIN, max(1.0, self.width() - 2 * self.MARGIN)
+        bottom = self.height() - 1.0
+        short, tall = (6.0, 10.0) if self.height() < 18 else (8.0, 13.0)
+        for i in range(self.ticks + 1):
+            x = left + width * i / self.ticks
+            long = i % 5 == 0
+            lit = self.progress is not None and i / self.ticks * 100 <= self.progress
+            color = tokens['tick_on'] if lit else tokens['tick_long' if long else 'tick_off']
+            painter.setPen(QPen(_rgba(color), 1.5, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+            painter.drawLine(QPointF(x, bottom), QPointF(x, bottom - (tall if long else short)))
+        if self.progress is not None:
+            x = left + width * self.progress / 100.0
+            y = self.height() / 2.0 - 1.0
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(_rgba(tokens['marker_halo']))
+            painter.drawEllipse(QPointF(x, y), 7.0, 7.0)
+            painter.setBrush(_rgba(tokens['marker']))
+            painter.drawEllipse(QPointF(x, y), 4.5, 4.5)
+
+
+class MiniBars(QWidget):
+    """Sparkline of per-minute values: the last six bars are lime, very low ones red."""
+
+    BAR_WIDTH = 5
+    GAP = 3
+    SLOTS = 12
+    RECENT = 6
+    LOW_RATIO = 0.5
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.theme = 'dark'
+        self.values = []
+        self.setFixedSize(self.SLOTS * self.BAR_WIDTH + (self.SLOTS - 1) * self.GAP, 24)
+
+    def set_theme(self, theme):
+        if self.theme != theme:
+            self.theme = theme
+            self.update()
+
+    def set_values(self, values):
+        values = [max(0, v) for v in values][-self.SLOTS:]
+        if len(values) < 2 or max(values) <= 0:
+            values = []
+        if values != self.values:
+            self.values = values
+            self.update()
+
+    def low_flags(self):
+        if not self.values:
+            return []
+        ordered = sorted(self.values)
+        median = ordered[len(ordered) // 2]
+        return [v < median * self.LOW_RATIO for v in self.values]
+
+    def paintEvent(self, event):
+        if not self.values:
+            return
+        tokens = get_tokens(self.theme)
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setPen(Qt.PenStyle.NoPen)
+        top = max(self.values)
+        flags = self.low_flags()
+        first_recent = len(self.values) - self.RECENT
+        for i, value in enumerate(self.values):
+            height = max(3.0, self.height() * value / top)
+            key = 'bar_low' if flags[i] else 'bar_recent' if i >= first_recent else 'bar_off'
+            painter.setBrush(_rgba(tokens[key]))
+            x = i * (self.BAR_WIDTH + self.GAP)
+            painter.drawRoundedRect(QRectF(x, self.height() - height, self.BAR_WIDTH, height), 2, 2)
+
+
+class PotionDonut(QWidget):
+    """Ring showing how much of the lowest potion slot is left, with minutes underneath."""
+
+    SIZE = 58
+    RING = 6.0
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.theme = 'dark'
+        self.left = self.total = None
+        self.minutes_text = ''
+        self.setFixedSize(self.SIZE, self.SIZE)
+        self.setAccessibleName('남은 물약')
+        self.setVisible(False)
+
+    def set_theme(self, theme):
+        if self.theme != theme:
+            self.theme = theme
+            self.update()
+
+    def set_state(self, left, total, minutes_text=''):
+        """Draw the ring for `left` of `total` potions; left=None clears it (the owner hides the widget)."""
+        state = (None, None, '') if left is None else (left, max(total or 0, left), minutes_text)
+        if state != (self.left, self.total, self.minutes_text):
+            self.left, self.total, self.minutes_text = state
+            self.update()
+
+    def fraction(self):
+        if self.left is None or not self.total:
+            return 0.0
+        return max(0.0, min(1.0, self.left / self.total))
+
+    def paintEvent(self, event):
+        if self.left is None:
+            return
+        tokens = get_tokens(self.theme)
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        inset = self.RING / 2.0 + 1.0
+        ring = QRectF(inset, inset, self.width() - 2 * inset, self.height() - 2 * inset)
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.setPen(QPen(_rgba(tokens['donut_track']), self.RING))
+        painter.drawEllipse(ring)
+        if self.fraction() > 0:
+            painter.setPen(QPen(_rgba(tokens['donut_fill']), self.RING, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+            painter.drawArc(ring, 90 * 16, -round(self.fraction() * 360 * 16))
+        font = QFont(self.font())
+        font.setBold(True)
+        size = 15
+        text = f'{self.left:,}'
+        while size > 8:
+            font.setPixelSize(size)
+            if QFontMetricsF(font).horizontalAdvance(text) <= ring.width() - self.RING - 4:
+                break
+            size -= 1
+        painter.setFont(font)
+        painter.setPen(_rgba(tokens['donut_text']))
+        center = self.height() / 2.0
+        painter.drawText(QRectF(0, center - 15, self.width(), 18), Qt.AlignmentFlag.AlignCenter, text)
+        if self.minutes_text:
+            small = QFont(self.font())
+            small.setPixelSize(9)
+            painter.setFont(small)
+            painter.setPen(_rgba(tokens['donut_sub']))
+            painter.drawText(QRectF(0, center + 2, self.width(), 12), Qt.AlignmentFlag.AlignCenter, self.minutes_text)
+
+
 def build_stylesheet(theme, *, compact=False):
     """Build complete QSS for the main overlay panel in the dark or light solid HUD."""
     t = get_tokens(theme)
-    btn_pad = '3px 10px' if compact else '5px 12px'
-    btn_radius = '7px' if compact else '8px'
+    btn_pad = '4px 9px' if compact else '6px 15px'
+    btn_radius = '12px' if compact else '15px'
     btn_font = '10px' if compact else '12px'
-    pill_pad = '2px 8px' if compact else '4px 10px'
-    pill_font = '10px' if compact else '11px'
-    cta_pad = '4px 13px' if compact else '6px 17px'
-    cta_radius = '7px' if compact else '8px'
+    pill_pad = '3px 9px' if compact else '4px 12px'
+    pill_font = '10px' if compact else '11.5px'
+    pill_radius = '11px' if compact else '12px'
     cta_font = '11px' if compact else '12px'
-    close_radius = '6px'
-    close_font = '12px' if compact else '13px'
+    close_radius = '11px' if compact else '13px'
+    close_font = '11px' if compact else '12px'
+    big_size = '24px' if compact else '28px'
+    chip_pad = '2px 8px' if compact else '4px 10px'
+    min_h = '12px' if compact else '14px'
 
     return f"""
         QWidget {{ color: {t['text_primary']}; font-size: 12px; }}
-        QWidget#panel, QWidget#body, QWidget#summaryCard, QWidget#metricsCard, QWidget#mesoCard, QWidget#recognitionCard, QWidget#headerPill {{
+        QWidget#panel, QWidget#body, QWidget#summaryCard, QWidget#metricsCard, QWidget#mesoCard, QWidget#recognitionCard, QWidget#headerPill, QWidget#chipRow {{
             background: transparent; border: none;
         }}
         QLabel {{ background: transparent; border: none; }}
         QLabel#titleLabel {{ color: {t['text_title']}; font-size: {'14px' if compact else '15px'}; font-weight: 700; }}
-        QLabel#versionLabel {{ color: {t['text_caption']}; font-size: 11px; font-weight: 600; }}
-        QLabel#sectionTitle {{ color: {t['text_section']}; font-size: 13px; font-weight: 700; }}
+        QLabel#versionLabel {{ color: {t['text_faint']}; font-size: 11px; font-weight: 600; }}
+        QLabel#sectionTitle {{ color: {t['text_section']}; font-size: 13.5px; font-weight: 700; }}
         QLabel#muted {{ color: {t['text_muted']}; }}
         QLabel#detailSubtle {{ color: {t['text_muted']}; font-size: 10px; }}
-        QLabel#statCaption {{ color: {t['text_caption']}; font-size: 11px; font-weight: 600; letter-spacing: 0.2px; }}
+        QLabel#statCaption {{ color: {t['text_caption']}; font-size: 11px; font-weight: 500; }}
+        QLabel#statUnit {{ color: {t['text_caption']}; font-size: 12px; font-weight: 500; }}
         QLabel#metric {{ color: {t['metric']}; font-size: 19px; font-weight: 600; }}
-        QLabel#primaryStat {{ color: {t['primary_stat']}; font-size: {'23px' if compact else '24px'}; font-weight: 700; }}
-        QLabel#kvValue {{ color: {t['stat_value']}; font-size: 15px; font-weight: 650; }}
-        QLabel#kvValueMeso {{ color: {t['meso']}; font-size: 15px; font-weight: 650; }}
+        QLabel#primaryStat {{ color: {t['primary_stat']}; font-size: {big_size}; font-weight: 300; }}
+        QLabel#progressStat {{ color: {t['accent']}; font-size: {big_size}; font-weight: 300; }}
+        QLabel#kvValue {{ color: {t['stat_value']}; font-size: 14.5px; font-weight: 600; }}
+        QLabel#kvValueMeso {{ color: {t['meso']}; font-size: 24px; font-weight: 300; }}
+        QLabel#mesoUnit {{ color: {t['text_caption']}; font-size: 11px; font-weight: 500; }}
         QFrame#divider {{ background: {t['divider']}; border: none; }}
+        QFrame#vdivider {{ background: {t['divider']}; border: none; }}
         QLabel#statValue {{ color: {t['stat_value']}; font-size: {'19px' if compact else '20px'}; font-weight: 650; }}
         QLabel#mesoHighlight {{ color: {t['meso']}; font-size: 10px; font-weight: 600; }}
-        QLabel#etaLabel {{ color: {t['eta']}; font-size: {'10px' if compact else '11px'}; font-weight: 600; }}
+        QLabel#etaLabel {{ color: {t['eta']}; font-size: {'10px' if compact else '11.5px'}; font-weight: 600; }}
+        QLabel#rulerLevel {{ color: {t['text_title']}; font-size: {'10.5px' if compact else '11.5px'}; font-weight: 700; }}
+        QLabel#rulerSub {{ color: {t['text_caption']}; font-size: {'10px' if compact else '11.5px'}; font-weight: 500; }}
         QLabel#potionLabel {{ color: {t['potion']}; font-size: 10px; font-weight: 600; }}
         QLabel#potionLabel[tone="low"] {{ color: {t['eta']}; }}
-        QLabel#currentExpLabel {{ color: {t['current_exp']}; font-weight: 600; }}
         QLabel#jevStatusLabel {{ color: {t['jev']}; font-size: 10px; font-weight: 600; }}
         QLabel#stallLabel {{ color: {t['eta']}; font-size: 10px; font-weight: 600; }}
-        QLabel#deltaBadge {{ border-radius: 5px; padding: 1px 5px; font-size: 10px; font-weight: 700; }}
+        QLabel#deltaBadge {{ border-radius: 8px; padding: 1px 6px; font-size: 10px; font-weight: 700; }}
         QLabel#deltaBadge[tone="up"] {{ background: {t['delta_up_bg']}; color: {t['delta_up_fg']}; }}
         QLabel#deltaBadge[tone="down"] {{ background: {t['delta_down_bg']}; color: {t['delta_down_fg']}; }}
+        QLabel#mesoRatePill {{ border-radius: 8px; padding: 1px 6px; font-size: 10px; font-weight: 700;
+            background: {t['delta_up_bg']}; color: {t['delta_up_fg']}; }}
+        QLabel#mesoRatePill[tone="down"] {{ background: {t['delta_down_bg']}; color: {t['delta_down_fg']}; }}
+
+        QLabel#chip, QLabel#currentExpLabel, QFrame#chip {{
+            background: {t['chip_bg']};
+            border: 1px solid {t['chip_border']};
+            border-radius: {'10px' if compact else '12px'};
+            color: {t['text_primary']};
+            padding: {chip_pad};
+            font-size: {'10px' if compact else '11.5px'};
+            font-weight: 600;
+        }}
+        QFrame#chip {{ padding: 0px; }}
+        QFrame#chip QLabel {{ border: none; background: transparent; padding: 0px; font-size: {'10px' if compact else '11.5px'}; font-weight: 600; }}
+        QFrame#chip QLabel#chipKey {{ color: {t['text_caption']}; font-weight: 500; }}
+        QLabel#currentExpLabel {{ color: {t['accent']}; border-color: {t['chip_ok_border']}; }}
+        QLabel#chip[tone="warn"] {{ background: {t['chip_warn_bg']}; border-color: {t['chip_warn_border']}; color: {t['eta']}; }}
+        QLabel#chip[tone="meso"] {{ color: {t['meso']}; }}
+        QLabel#chip[tone="ok"] {{ color: {t['accent']}; border-color: {t['chip_ok_border']}; }}
+        QFrame#chip QLabel#chipMeso {{ color: {t['meso']}; }}
+        QPushButton#chipBtn {{
+            background: {t['chip_bg']};
+            color: {t['text_caption']};
+            border: 1px solid {t['chip_border']};
+            border-radius: 12px;
+            padding: 4px 10px;
+            min-height: 0px;
+            font-size: 11.5px;
+            font-weight: 600;
+        }}
+        QPushButton#chipBtn:checked {{ color: {t['accent']}; border-color: {t['chip_ok_border']}; background: {t['chip_bg']}; }}
+        QPushButton#chipBtn:hover {{ background: {t['glass_btn_hover']}; }}
+        QPushButton#chipMore {{
+            background: transparent;
+            color: {t['text_caption']};
+            border: none;
+            padding: 4px 4px;
+            min-height: 0px;
+            font-size: 11.5px;
+            font-weight: 600;
+        }}
+        QPushButton#chipMore:hover {{ color: {t['text_title']}; background: transparent; }}
 
         QPushButton {{
-            background: {t['btn_bg']};
+            background: {t['glass_btn_bg']};
             color: {t['text_primary']};
-            border: 1px solid {t['btn_border']};
+            border: 1px solid {t['glass_btn_border']};
             border-radius: {btn_radius};
             padding: {btn_pad};
-            min-height: {'12px' if compact else '14px'};
+            min-height: {min_h};
             font-size: {btn_font};
             font-weight: 600;
         }}
-        QPushButton:hover {{ background: {t['btn_hover']}; }}
+        QPushButton:hover {{ background: {t['glass_btn_hover']}; }}
         QPushButton:pressed {{ background: {t['btn_pressed']}; }}
         QPushButton:checked {{
             background: {t['btn_checked_bg']};
@@ -624,9 +979,9 @@ def build_stylesheet(theme, *, compact=False):
 
         QPushButton#headerPillBtn {{
             background: transparent;
-            color: {t['text_primary']};
+            color: {t['text_caption']};
             border: none;
-            border-radius: 6px;
+            border-radius: {pill_radius};
             padding: {pill_pad};
             min-height: 0px;
             font-size: {pill_font};
@@ -634,35 +989,36 @@ def build_stylesheet(theme, *, compact=False):
         }}
         QPushButton#headerPillBtn:hover {{ background: {t['pill_btn_hover']}; }}
         QPushButton#headerPillBtn:pressed {{ background: {t['pill_btn_pressed']}; }}
-        QPushButton#headerPillBtn:checked {{ background: {t['btn_checked_bg']}; color: {t['btn_checked_fg']}; }}
+        QPushButton#headerPillBtn:checked {{
+            background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 {t['seg_on_top']}, stop:1 {t['seg_on_bottom']});
+            color: {t['seg_on_fg']};
+        }}
 
         QPushButton#toggle {{
-            background: {t['cta_bg']};
-            color: {t['cta_fg']};
+            background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 {t['cta_top']}, stop:1 {t['cta_bottom']});
+            color: {t['cta_ink']};
             font-weight: 700;
             font-size: {cta_font};
-            border: none;
-            border-radius: {cta_radius};
-            padding: {cta_pad};
-            min-height: {'12px' if compact else '14px'};
+            border: 1px solid {t['cta_border']};
+            border-radius: {btn_radius};
+            padding: {btn_pad};
+            min-height: {min_h};
         }}
-        QPushButton#toggle:hover {{ background: {t['cta_hover']}; }}
-        QPushButton#toggle[running="true"] {{
-            background: {t['cta_run_bg']};
-            color: {t['cta_run_fg']};
+        QPushButton#toggle:hover {{
+            background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 {t['cta_hover_top']}, stop:1 {t['cta_hover_bottom']});
         }}
-        QPushButton#toggle[running="true"]:hover {{ background: {t['cta_run_hover']}; }}
 
         QPushButton#close {{
-            background: transparent;
-            border: none;
+            background: {t['round_bg']};
+            border: 1px solid {t['round_border']};
             color: {t['close_fg']};
             border-radius: {close_radius};
             padding: 0;
+            min-height: 0px;
             font-size: {close_font};
             font-weight: 600;
         }}
-        QPushButton#close:hover {{ background: #ff5f57; color: #ffffff; }}
+        QPushButton#close:hover {{ background: #ff5f57; color: #ffffff; border-color: #ff5f57; }}
 
         QPushButton#changePrompt {{
             background: {t['prompt_bg']};

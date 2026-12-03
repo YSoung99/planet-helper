@@ -101,20 +101,51 @@ def arrival_clock(minutes, now):
     return f'{arrival.month}/{arrival.day} {clock}'
 
 
+def level_outlook(rate, session, *, now=None):
+    """Pieces of the level-up outlook (progress, time left, arrival clock, hourly EXP)."""
+    outlook = {'level': f'Lv.{session.level}' if session.level else 'Lv.—', 'progress': None,
+               'minutes': None, 'eta': None, 'clock': None, 'hourly': None}
+    if session.total and session.last:
+        outlook['progress'] = max(0.0, min(100.0, session.last[0]/session.total*100))
+    if rate['status'] == 'ready' and rate['cumulative'] and session.total and session.last:
+        remaining = max(0, session.total-session.last[0])
+        minutes = math.ceil(remaining/rate['cumulative'])
+        outlook.update(
+            minutes=minutes,
+            eta=f'{minutes//60}시간 {minutes%60}분' if minutes >= 60 else f'{minutes}분',
+            clock=arrival_clock(minutes, now or datetime.now()),
+            hourly=short_exp(rate['cumulative']*60))
+    return outlook
+
+
 def level_eta_text(rate, session, *, compact=False, now=None):
     """Hourly EXP and time to the next level from the cumulative per-minute average."""
     level = f'Lv.{session.level} ' if session.level else ''
-    if rate['status'] != 'ready' or not rate['cumulative'] or not session.total or not session.last:
+    outlook = level_outlook(rate, session, now=now)
+    if outlook['eta'] is None:
         return f'{level}레벨업 예상 —' if compact else f'{level}레벨업 예상 · 평균 집계 후 표시'
-    remaining = max(0, session.total-session.last[0])
-    minutes = math.ceil(remaining/rate['cumulative'])
-    eta = f'{minutes//60}시간 {minutes%60}분' if minutes >= 60 else f'{minutes}분'
-    clock = arrival_clock(minutes, now or datetime.now())
+    eta, clock = outlook['eta'], outlook['clock']
     if compact:
-        return f'{level}시간당 {short_exp(rate["cumulative"]*60)} · 레벨업 {eta} ({clock})'
+        return f'{level}시간당 {outlook["hourly"]} · 레벨업 {eta} ({clock})'
+    remaining = max(0, session.total-session.last[0])
     ups = f' · 레벨업 {len(session.level_ups)}회' if session.level_ups else ''
-    return (f'{level}시간당 {short_exp(rate["cumulative"]*60)} · 레벨업까지 {eta} · {clock}쯤 '
+    return (f'{level}시간당 {outlook["hourly"]} · 레벨업까지 {eta} · {clock}쯤 '
             f'({remaining/session.total*100:.1f}% 남음){ups}')
+
+
+def recent_minute_gains(session, now, count=12):
+    """EXP gained in each of the last `count` hunting minutes, oldest first."""
+    hunted = session.elapsed(now)
+    gains = []
+    for back in range(count):
+        if 60*(back+1) > hunted:
+            break
+        newer = session.hunt_gain(60*back, now) if back else (0, 0)
+        older = session.hunt_gain(60*(back+1), now)
+        if older is None or newer is None:
+            break
+        gains.append(max(0, older[0]-newer[0]))
+    return gains[::-1]
 
 
 class TrackerWindow(QWidget):
@@ -495,6 +526,7 @@ class SharedController(MenuAndSettingsMixin, MesoAndProbesMixin, JevMixin, track
         from display_panel import build
         build(self, config, application, LevelValue, repeat_bridge=self.repeat_bridge_class())
         self.update_capture_label()
+        self.update_drive_chip()
         self.window.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.window.customContextMenuRequested.connect(self.context_menu)
         self.quit_shortcut = QShortcut(QKeySequence.StandardKey.Quit, self.window)
@@ -625,9 +657,7 @@ class SharedController(MenuAndSettingsMixin, MesoAndProbesMixin, JevMixin, track
     def refresh_dynamic_tones(self):
         tokens = liquid_glass.get_tokens(getattr(self, 'resolved_theme', 'dark'))
         if hasattr(self, 'footer'):
-            footer_style = f"color: {tokens['status_' + getattr(self, '_footer_tone', 'idle')]};"
-            if self.footer.styleSheet() != footer_style:
-                self.footer.setStyleSheet(footer_style)
+            self.footer.set_tone(getattr(self, '_footer_tone', 'idle'), getattr(self, 'resolved_theme', 'dark'))
         if hasattr(self, 'repeat_status'):
             repeat_style = f"color: {tokens['status_' + getattr(self, '_repeat_tone', 'idle')]};"
             if self.repeat_status.styleSheet() != repeat_style:
@@ -684,9 +714,34 @@ class SharedController(MenuAndSettingsMixin, MesoAndProbesMixin, JevMixin, track
         set_exp_stat(self.compact_average, average, info)
         set_exp_stat(self.six_label, recent, '최근 3분 관측 기준의 분당 평균 경험치')
         self.rate_info.setText(info)
-        self.level_eta.setText(level_eta_text(rate, self.session))
-        self.compact_level_eta.setText(level_eta_text(rate, self.session, compact=True))
-        self.compact_level_eta.setToolTip(self.level_eta.text())
+        for unit in (self.minute_unit, self.compact_average_unit):
+            unit.setVisible(rate['status'] == 'ready')
+        self.update_level_outlook(rate)
+
+    def update_level_outlook(self, rate):
+        """Level tick ruler rows (detailed and compact) plus the progress column."""
+        outlook = level_outlook(rate, self.session)
+        sentence = level_eta_text(rate, self.session)
+        self.level_eta.setText(sentence)
+        progress = outlook['progress']
+        _set_text(self.progress_label, '—' if progress is None else f'{progress:.1f}')
+        self.progress_unit.setVisible(progress is not None)
+        for ruler in (self.level_ruler, self.compact_ruler):
+            ruler.set_progress(progress)
+        for widget in (self.level_text, self.compact_level_text):
+            _set_text(widget, outlook['level'])
+        if outlook['eta'] is None:
+            self.level_eta_value.setVisible(False)
+            _set_text(self.level_eta_sub, sentence)
+            _set_text(self.compact_level_eta, '레벨업 예상 —')
+        else:
+            self.level_eta_value.setVisible(True)
+            _set_text(self.level_eta_value, f"레벨업까지 {outlook['eta']}")
+            _set_text(self.level_eta_sub, f"· {outlook['clock']}쯤 · 시간당 {outlook['hourly']}")
+            _set_text(self.compact_level_eta, outlook['eta'])
+        for widget in (self.level_text, self.level_eta_value, self.level_eta_sub, self.compact_level_eta,
+                       self.level_ruler, self.compact_ruler):
+            widget.setToolTip(sentence)
 
     def update_window_stats(self, now, hunted):
         """Last 1 and 6 minutes of hunting time, refreshed every 10 hunting seconds."""
@@ -725,6 +780,7 @@ class SharedController(MenuAndSettingsMixin, MesoAndProbesMixin, JevMixin, track
         for widget in (self.recent_minute, self.compact_recent_minute):
             set_exp_stat(widget, one_text, '사냥 시간 기준 최근 1분 획득량')
         self._six_projected = projected
+        self.exp_bars.set_values(recent_minute_gains(session, now) if one is not None else [])
         projected_color = liquid_glass.get_tokens(getattr(self, 'resolved_theme', 'dark'))['projected']
         for heading, widget in ((self.six_heading, self.recent_six),
                                 (self.compact_six_heading, self.compact_recent_six)):
@@ -1391,10 +1447,7 @@ class SharedController(MenuAndSettingsMixin, MesoAndProbesMixin, JevMixin, track
         _set_tooltip(self.footer, ' · '.join(filter(None,[self.session.stop_reason,self.save_warning,self.audit_warning]))
                      if self.session.blocked else warning)
         self._footer_tone = 'warn' if self.session.blocked or (self.running and delayed) else 'active' if self.running else 'idle'
-        footer_color = liquid_glass.get_tokens(getattr(self, 'resolved_theme', 'dark'))['status_' + self._footer_tone]
-        footer_style = f'color: {footer_color};'
-        if footer_style != self.footer.styleSheet():
-            self.footer.setStyleSheet(footer_style)
+        self.footer.set_tone(self._footer_tone, getattr(self, 'resolved_theme', 'dark'))
         _set_text(self.current_label, self.value.get())
         starting_exp = self.session.rows[0][1] if self.session.rows else None
         _set_text(self.baseline_label, f'시작 기준 {starting_exp:,}' if starting_exp is not None else '시작 기준 —')
@@ -1405,6 +1458,7 @@ class SharedController(MenuAndSettingsMixin, MesoAndProbesMixin, JevMixin, track
         else: table_text = '경험치통 추정치 사용'
         _set_text(self.table_label, table_text)
         _set_text(self.detail_label, self.status.get())
+        self.refresh_recognition_tip()
         ui_text = self.hud_information.text(running=self.running, automatic=self.auto_hud,
                                             generation=self.generation, now=now)
         _set_text(self.ui_label, ui_text)
