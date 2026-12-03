@@ -1,4 +1,5 @@
 """Background meso, character HUD, buff and hunting-activity probes for SharedController."""
+import time
 from datetime import datetime
 
 import character_hud
@@ -176,6 +177,46 @@ class MesoAndProbesMixin:
                 self.compact_meso.setText(compact_text)
             if self.compact_meso.toolTip() != compact_tip:
                 self.compact_meso.setToolTip(compact_tip)
+            self._refresh_compact_chips(now, compact_tip)
+
+    @staticmethod
+    def _set_chip_tone(chip, tone):
+        if (chip.property('tone') or '') != tone:
+            chip.setProperty('tone', tone)
+            chip.style().unpolish(chip)
+            chip.style().polish(chip)
+
+    def _refresh_compact_chips(self, now, tip):
+        """Compact chips row: hourly meso and the potion warning (only when supply is low)."""
+        text, tone = self.compact_meso_chip_text(now)
+        if self.compact_meso_chip.text() != text:
+            self.compact_meso_chip.setText(text)
+        self._set_chip_tone(self.compact_meso_chip, tone)
+        if self.compact_meso_chip.toolTip() != tip:
+            self.compact_meso_chip.setToolTip(tip)
+        low = self._potion_low_supply(now)
+        chip_text = f'⚠ {low[0]} {potions.format_minutes(low[1])}' if low is not None else ''
+        if self.compact_potion_chip.text() != chip_text:
+            self.compact_potion_chip.setText(chip_text)
+            self.compact_potion_chip.setToolTip(f'{low[0]} 약 {potions.format_minutes(low[1])} 뒤 바닥' if low else '')
+        self.compact_potion_chip.setVisible(low is not None)
+
+    def compact_meso_chip_text(self, now):
+        """(text, tone) for the compact meso chip: the hourly meso rate once it is measurable."""
+        balance = self.session.meso
+        info = self._current_meso_rate(now)
+        if self.running and self.meso_rechecking:
+            return '메소 재확인 중', ''
+        if info is not None and info['delta'] is not None:
+            if info['ready']:
+                return f'{meso.format_short(info["per_hour"])}/시', 'meso'
+            return f'메소 {meso.format_short(info["delta"])}', 'meso'
+        if self.running and balance.source_changed:
+            return '메소 확인 불가', ''
+        idle = getattr(self, 'idle_meso', None)
+        if not self.running and idle is not None:
+            return f'메소 {idle[3]:,}', ''
+        return '메소 대기', ''
 
     def update_meso_display(self, now):
         session = self.session
@@ -198,8 +239,26 @@ class MesoAndProbesMixin:
                 self.meso_rate_label.setText(rate_text)
             if self.meso_rate_label.toolTip() != rate_tip:
                 self.meso_rate_label.setToolTip(rate_tip)
+        if hasattr(self, 'meso_rate_pill'):
+            self._refresh_meso_pill(now, rate_text, rate_tip)
+        if hasattr(self, 'meso_unit'):
+            self.meso_unit.setVisible(delta is not None)
         self._refresh_compact_meso(now)
         self.update_meso_change_prompt()
+
+    def _refresh_meso_pill(self, now, rate_text, rate_tip):
+        """'시간당 +629만' pill next to the meso delta, shown once the hourly rate is measurable."""
+        info = self._current_meso_rate(now)
+        ready = info is not None and info['delta'] is not None and info['ready']
+        pill = self.meso_rate_pill
+        if ready:
+            text = f'시간당 {meso.format_short(info["per_hour"])}'
+            if pill.text() != text:
+                pill.setText(text)
+            self._set_chip_tone(pill, 'down' if info['per_hour'] < 0 else '')
+            if pill.toolTip() != (rate_tip or rate_text):
+                pill.setToolTip(rate_tip or rate_text)
+        pill.setVisible(ready)
 
     def update_meso_change_prompt(self):
         prompt = getattr(self, 'meso_change_prompt', None)
@@ -584,9 +643,38 @@ class MesoAndProbesMixin:
             self.nickname_sample = None
             self.update_capture_label()
 
+    def refresh_recognition_tip(self):
+        """Nickname, capture source and the status line moved off the card into the value chip's tooltip."""
+        tip = '\n'.join(filter(None, (self.source_label.text(), self.detail_label.text())))
+        if self.current_label.toolTip() != tip:
+            self.current_label.setToolTip(tip)
+
+    def update_drive_chip(self):
+        """Drive sync chip: last sync time, with the long result text in its tooltip."""
+        chip = getattr(self, 'drive_chip', None)
+        if chip is None:
+            return
+        remote = getattr(self, 'cloud_remote', None)
+        if remote:
+            import cloud_sync
+            state = cloud_sync.load_state()
+            stamp = state.get('time')
+            if not stamp:
+                text, tone = '드라이브 대기', ''
+            elif state.get('ok') is False:
+                text, tone = '드라이브 실패', 'warn'
+            else:
+                text, tone = '드라이브 ' + time.strftime('%H:%M', time.localtime(stamp)), ''
+            if chip.text() != text:
+                chip.setText(text)
+            self._set_chip_tone(chip, tone)
+            chip.setToolTip(cloud_sync.describe(state))
+        self._show_refit(chip, bool(remote))
+
     def update_capture_label(self):
         if not self.auto_hud:
             self.source_label.setText('수동 영역')
+            self.refresh_recognition_tip()
             return
         job, nickname = self.character_identity
         fields = [f'Lv. {self.session.level}'] if self.running else []
@@ -594,6 +682,7 @@ class MesoAndProbesMixin:
         if job:
             fields.append(job)
         self.source_label.setText(' · '.join(fields))
+        self.refresh_recognition_tip()
 
     def set_detected_character(self, identity, *, corrected=False):
         self.character_identity = identity
@@ -729,6 +818,25 @@ class MesoAndProbesMixin:
                 tracker.log_error('포션 소모 기록 저장', exc)
         self.update_potion_display(now)
 
+    def _show_refit(self, widget, visible):
+        """Show or hide a detailed-view widget and refit the window when its state flips."""
+        if widget.isHidden() == visible:
+            widget.setVisible(visible)
+            if not self.compact:
+                from display_panel import resize
+                resize(self)
+
+    def _lowest_potion_slot(self, active):
+        """(name, remaining, at-start count, minutes left or None) of the slot that runs out first."""
+        items = {name: item for name, item in self.session.potions.items.items() if item['end'] is not None}
+        if not items:
+            return None
+        left = self.session.potions.minutes_left(active)
+        known = {name: minutes for name, minutes in left.items() if name in items}
+        name = min(known, key=known.get) if known else min(items, key=lambda key: items[key]['end'])
+        item = items[name]
+        return name, item['end'], item['start'] or item['end'], known.get(name)
+
     def update_potion_display(self, now):
         label = getattr(self, 'potion_label', None)
         if label is None:
@@ -736,6 +844,7 @@ class MesoAndProbesMixin:
         has_slots = bool(getattr(self, 'potion_slots', ())) or bool(self.session.potions.items)
         if not has_slots:
             self.set_card_line(label, '', visible=False)
+            self._refresh_potion_widgets(now, None)
             self._refresh_compact_meso(now)
             return
         active = self.session.active_elapsed(now) if self.session.started is not None else None
@@ -748,4 +857,33 @@ class MesoAndProbesMixin:
             label.setProperty('tone', tone)
             label.style().unpolish(label)
             label.style().polish(label)
+        self._refresh_potion_widgets(now, active)
         self._refresh_compact_meso(now)
+
+    def _refresh_potion_widgets(self, now, active):
+        """Detailed-view potion extras: warning chip, cost row and the remaining-count donut."""
+        if not hasattr(self, 'potion_donut'):
+            return
+        state = self.session.potions
+        low = state.low_supply(active) if active is not None else None
+        chip_text = f'⚠ {low[0]} {potions.format_minutes(low[1])}' if low is not None else ''
+        if self.potion_chip.text() != chip_text:
+            self.potion_chip.setText(chip_text)
+            self.potion_chip.setToolTip(f'{low[0]} 약 {potions.format_minutes(low[1])} 뒤 바닥' if low else '')
+        self.potion_chip.setVisible(low is not None)
+        cost = state.total_cost()
+        if cost > 0:
+            cost_text = f'-{meso.format_short(cost, signed=False)}'
+            if self.potion_cost_value.text() != cost_text:
+                self.potion_cost_value.setText(cost_text)
+            self.potion_cost_value.setToolTip(f'포션 소모 {state.total_used():,}개 (-{cost:,} 메소)')
+        self._show_refit(self.potion_cost_row, cost > 0)
+        slot = self._lowest_potion_slot(active) if active is not None or state.items else None
+        if slot is None:
+            self.potion_donut.set_state(None, None)
+        else:
+            name, left, start, minutes = slot
+            self.potion_donut.set_state(left, start, potions.format_minutes(minutes) if minutes is not None else '')
+            tip = f'{name} 남은 {left:,}개'
+            self.potion_donut.setToolTip(tip + (f' · 약 {potions.format_minutes(minutes)} 뒤 바닥' if minutes is not None else ''))
+        self._show_refit(self.potion_donut, slot is not None)

@@ -206,13 +206,16 @@ class ViewTests(unittest.TestCase):
         import hud_information
 
         c = self.c
-        self.assertTrue(c.compact_meso.isVisibleTo(c.window))
+        # The compact meso text moved into a chip; the old combined line stays as a hidden carrier.
+        self.assertTrue(c.compact_meso_chip.isVisibleTo(c.window))
+        self.assertFalse(c.compact_meso.isVisibleTo(c.window))
         # Idle meso reading while waiting for auto-start.
         for stamp in (90.0, 92.0):
             c.meso_results.put((c.generation, 20, stamp, '본캐', 10_000_000))
             c.apply_meso_results(stamp)
         self.assertIsNotNone(c.idle_meso)
         self.assertIn('10,000,000', c.compact_meso.text())
+        self.assertIn('10,000,000', c.compact_meso_chip.text())
         # Auto-start via start_with_recent seeds the idle balance into the new session.
         c.recent_permission = True
         source = (c.generation, 20, 169, (1280, 720), 'new')
@@ -234,6 +237,8 @@ class ViewTests(unittest.TestCase):
             c.apply_meso_results(stamp)
         self.assertIn('+30.0만', c.compact_meso.text())
         self.assertIn('시급', c.compact_meso.text())
+        self.assertTrue(c.compact_meso_chip.text().endswith('/시'), c.compact_meso_chip.text())
+        self.assertEqual(c.compact_meso_chip.property('tone'), 'meso')
         self.assertIn('시간당', c.meso_rate_label.text())
         # Manual meso region saves to settings and appears in menu & 인식 정보.
         roi = {'left': 0.1, 'top': 0.7, 'width': 0.2, 'height': 0.05, 'reference_aspect': 16 / 9}
@@ -523,23 +528,25 @@ class ViewTests(unittest.TestCase):
         with patch('time.monotonic', return_value=10):
             c.poll()
         layout = c.window.layout()
-        # Restored records fill these after the height was fixed: the hero outlook
-        # wraps first and eats the slack, then the meso rate line gets clipped.
-        c.level_eta.setText('Lv.171 시간당 5.13억 · 레벨업까지 46분 · 내일 00:20쯤 (87.1% 남음) · 레벨업 1회 ' * 2)
-        long_text = ' · '.join(['시간당 +639만 · 분당 +106,478 · 최근 +2,918만/시 ▲357% · 구간 30:06'] * 4)
-        with patch.object(type(c), 'meso_rate_summary', lambda self, now: (long_text, '')), \
+        # Restored records fill wrapped lines after the height was fixed: the JEV status line
+        # in the chips area and the potion line in the meso card (the level outlook is now a
+        # one-line ruler row, so it can no longer wrap).
+        c.potion_slots = [{'name': '맑은물', 'unit_cost': 1600}]
+        long_text = ' · '.join(['포션 · 파워 엘릭서 129개 (남음 31 · 약 8분) · 비용 -38.7만 (시급 -62.3만)'] * 3)
+        c.set_jev_status('JEV로 확인 · 사자왕의 성 · 낮은 성벽3 ' * 4)
+        with patch.object(type(c.session.potions), 'summary_text', lambda self, active_seconds=None: long_text), \
                 patch('time.monotonic', return_value=10):
-            c.update_meso_display(0)
+            c.update_potion_display(0)
             # Qt re-measures wrapped labels on the next event pass; the 200ms tick refits then.
             for _ in range(2):
                 c.poll()
                 self.app.processEvents()
-        self.assertEqual(c.meso_rate_label.text(), long_text)
+        self.assertEqual(c.potion_label.text(), long_text)
         need = layout.totalHeightForWidth(c.window.width())
         self.assertGreaterEqual(c.window.height(), need)
         self.assertLessEqual(c.window.height(), need + 2)  # no blank band from an overestimate
         layout.activate()
-        for label in (c.level_eta, c.meso_rate_label):
+        for label in (c.potion_label, c.jev_status):
             self.assertGreaterEqual(label.height(), label.heightForWidth(label.width()))
 
     def test_six_minute_badge_shows_change_against_the_average(self):

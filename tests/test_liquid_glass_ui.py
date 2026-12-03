@@ -384,8 +384,10 @@ class LiquidGlassWidgetAndThemeTests(unittest.TestCase):
         self.assertAlmostEqual(solid, round(0.9 * 255), delta=1)
         for backend in liquid_glass.GLASS_BACKENDS:
             glass = center_alpha('dark', backend)
-            self.assertLess(glass, solid * 0.6)
-            self.assertGreater(glass, solid * 0.4)
+            # The glass frame keeps 80% of the solid alpha (darker than the old 50%).
+            self.assertLess(glass, solid * 0.9)
+            self.assertGreater(glass, solid * 0.7)
+            self.assertAlmostEqual(glass, solid * liquid_glass.GLASS_FRAME_ALPHA, delta=2)
             self.assertEqual(center_alpha('light', backend), center_alpha('light', 'solid'))
 
     def test_glass_switch_behaves_like_qcheckbox_and_renders(self):
@@ -539,7 +541,10 @@ class LiquidGlassWidgetAndThemeTests(unittest.TestCase):
         self.assertTrue(btn.isVisibleTo(c.window))
         self.assertEqual(c.options_button.text(), '설정')
         header_widgets = [c.header_layout.itemAt(i).widget() for i in range(c.header_layout.count())]
-        self.assertEqual(header_widgets, [c.title_label, c.version_label, c.footer, btn, c.header_pill])
+        # None is the stretch that pushes the update button, tabs and close button to the right.
+        self.assertEqual(header_widgets, [c.title_label, c.version_label, c.footer, None, btn,
+                                          c.header_pill, c.close_button])
+        self.assertTrue(c.window.rect().contains(c.close_button.geometry()))
         self.assertTrue(c.window.rect().contains(btn.geometry()))
         self.assertTrue(c.window.rect().contains(c.header_pill.geometry()))
 

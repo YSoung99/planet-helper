@@ -242,6 +242,7 @@ class MenuAndSettingsMixin:
 
     def cloud_finished(self, text):
         self.status.set(text)
+        self.update_drive_chip()
 
     def context_menu(self, point):
         menu = self.build_context_menu()
