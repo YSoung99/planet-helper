@@ -167,7 +167,7 @@ class PotionControllerTests(unittest.TestCase):
                         patch('PySide6.QtWidgets.QInputDialog.getInt', return_value=(2300, True)):
                     c.apply_potion_slot(roi)
                 self.assertEqual(len(c.potion_slots), 1)
-                self.assertFalse(c.potion_label.isHidden())
+                self.assertTrue(c.potion_label.isHidden())  # nothing to show until a measurement is running
                 c.running = True
                 for stamp, cnt in ((10.0, 557), (12.0, 557), (14.0, 547), (16.0, 547)):
                     c.potion_results.put((c.generation, 20, stamp, [('쭈쭈바', cnt)]))
@@ -177,7 +177,8 @@ class PotionControllerTests(unittest.TestCase):
                 self.assertIn('비용 -2.3만', c.potion_label.text())
                 menu = c.build_context_menu(); self.addCleanup(menu.deleteLater)
                 gains = next(a for a in menu.actions() if a.text() == '메소·버프').menu()
-                self.assertIn('등록된 포션 관리 (1개)…', [a.text() for a in gains.actions()])
+                self.assertIn('포션 이름·가격 설정…', [a.text() for a in gains.actions()])
+                self.assertIn('포션 수동 추가 (고급 · 영역 지정)…', [a.text() for a in gains.actions()])
             finally:
                 c.key_repeat.shutdown(); c.start_captures.close(); c._shutdown_probes()
                 c.window.hide(); c.window.deleteLater(); self.app.processEvents()
@@ -211,6 +212,167 @@ class PotionControllerTests(unittest.TestCase):
                     self.assertEqual(c.potion_label.property('tone'), '')
                     self.assertNotIn('⚠', c.compact_meso.text())
                     self.assertIn('물약 -', c.compact_meso.text())
+            finally:
+                c.key_repeat.shutdown(); c.start_captures.close(); c._shutdown_probes()
+                c.window.hide(); c.window.deleteLater(); self.app.processEvents()
+
+
+FIXTURE = Path(__file__).parent / 'fixtures' / 'quickslot-bar-2648x1374.png'
+CELL_COLORS = {'red': (225, 40, 50), 'blue': (40, 70, 220), 'green': (60, 190, 70), 'gold': (230, 190, 40)}
+
+
+def synthetic_bar(size=(1600, 900), cells=None):
+    """2x4 quickslot bar: cells = {index: (color_name, count_or_None)}; None means skill art without a count."""
+    fw, fh = size
+    frame = Image.new('RGB', size, (70, 110, 60))
+    d = ImageDraw.Draw(frame)
+    pitch = round(fh * 0.0582)
+    cell = round(pitch * 0.89)
+    left = fw - 12 - 3 * pitch - cell
+    top = fh - 6 - pitch - cell
+    d.rectangle((left - 8, top - 8, fw - 4, fh - 2), fill=(15, 15, 15))
+    for index in range(8):
+        x, y = left + (index % 4) * pitch, top + (index // 4) * pitch
+        d.rectangle((x, y, x + cell - 1, y + cell - 1), fill=(185, 185, 185))
+        color, count = cells.get(index, (None, None))
+        if color:
+            d.ellipse((x + cell * 0.42, y + cell * 0.22, x + cell * 0.92, y + cell * 0.70), fill=CELL_COLORS[color],
+                      outline=(10, 10, 10))
+        if count is not None:
+            # white strokes with a black outline hugging the left edge, like the game's count digits
+            gx, gy = x + 2, y + round(cell * 0.62)
+            for glyph in range(1 + count % 3):
+                d.rectangle((gx + glyph * 9, gy, gx + glyph * 9 + 7, gy + 13), fill=(0, 0, 0))
+                d.rectangle((gx + glyph * 9 + 1, gy + 1, gx + glyph * 9 + 3, gy + 12), fill=(255, 255, 255))
+    return frame
+
+
+class ScriptedOcr:
+    """Fake digit OCR returning the next scripted value on every call (white+grey pass count as one reading)."""
+
+    def __init__(self, values):
+        self.values = list(values)
+
+    def __call__(self, image):
+        return [(str(self.values.pop(0)), 0.98)]
+
+
+class PotionAutoDiscoveryTests(unittest.TestCase):
+    def test_discovery_reads_counted_cells_and_ignores_skills(self):
+        # Skills carry art but no count; only the two cells with count strokes are candidates.
+        frame = synthetic_bar(cells={0: ('gold', None), 1: ('green', None), 5: ('red', 3), 6: ('blue', 4)})
+        reader = potions.Reader(ocr_fn=ScriptedOcr([50, 536]), base=None)
+        self.assertEqual(reader.scan(frame, stamp=10.0), [('물약 1', 50), ('물약 2', 536)])
+        self.assertEqual([p['name'] for p in reader.known_potions()], ['물약 1', '물약 2'])
+
+    def test_no_bar_means_no_potions_and_scan_is_rate_limited(self):
+        reader = potions.Reader(ocr_fn=ScriptedOcr([]), base=None)
+        self.assertEqual(reader.scan(Image.new('RGB', (1600, 900), (70, 110, 60)), stamp=1.0), [])
+        frame = synthetic_bar(cells={5: ('red', 3)})
+        reader = potions.Reader(ocr_fn=ScriptedOcr([50]), base=None)
+        self.assertEqual(reader.scan(frame, stamp=10.0), [('물약 1', 50)])
+        self.assertIsNone(reader.scan(frame, stamp=11.0))  # inside SCAN_INTERVAL: nothing new
+        self.assertEqual(reader.scan(frame, stamp=12.5), [('물약 1', 50)])  # unchanged pixels: OCR not called again
+
+    def test_same_icon_moved_to_another_cell_keeps_its_identity(self):
+        reader = potions.Reader(ocr_fn=ScriptedOcr([50, 536, 536, 50]), base=None)
+        first = synthetic_bar(cells={5: ('red', 3), 6: ('blue', 4)})
+        self.assertEqual(reader.scan(first, stamp=10.0), [('물약 1', 50), ('물약 2', 536)])
+        swapped = synthetic_bar(cells={5: ('blue', 4), 6: ('red', 3)})
+        self.assertEqual(reader.scan(swapped, stamp=20.0), [('물약 2', 536), ('물약 1', 50)])
+        boxes = potions.grid_cells(potions.locate_grid(first))
+        sig_red, sig_blue = (potions.icon_signature(first.crop((x, y, x + w, y + h))) for x, y, w, h in boxes[5:7])
+        self.assertFalse(potions.same_icon(sig_red, sig_blue))
+
+    def test_grid_is_found_at_other_window_sizes(self):
+        for size in ((1280, 720), (1920, 1080), (2648, 1374)):
+            grid = potions.locate_grid(synthetic_bar(size=size, cells={5: ('red', 3)}))
+            self.assertIsNotNone(grid, size)
+            self.assertAlmostEqual(grid[2], size[1] * 0.0582, delta=2.0)
+
+    def test_decrease_is_usage_and_increase_is_restock_for_auto_potions(self):
+        sp = potions.SessionPotions()
+        conf = potions.SlotConfirmation()
+        stamp = 0.0
+        for count in (100, 100, 97, 97, 197, 197):
+            stamp += 2.0
+            confirmed = conf.observe(count, stamp)
+            if confirmed is not None:
+                sp.observe('물약 1', confirmed, 0, stamp=stamp, auto=True)
+        self.assertEqual(sp.total_used(), 3)
+        self.assertEqual(sp.items['물약 1']['restocks'], 1)
+        self.assertTrue(sp.has_restock_near(stamp))
+
+    def test_unused_auto_candidates_stay_out_of_the_summary(self):
+        sp = potions.SessionPotions()
+        sp.observe('물약 1', 536, 0, stamp=1.0, auto=True)
+        self.assertEqual(sp.summary_text(600), '')
+        sp.observe('물약 1', 530, 0, stamp=3.0, auto=True)
+        self.assertIn('물약 1 6개', sp.summary_text(600))
+        self.assertTrue(sp.rename('물약 1', '맑은물'))
+        self.assertIn('맑은물 6개', sp.summary_text(600))
+
+    def test_old_manual_slot_is_migrated_onto_the_icon_found_on_the_bar(self):
+        frame = synthetic_bar(cells={5: ('red', 3), 6: ('blue', 4)})
+        boxes = potions.grid_cells(potions.locate_grid(frame))
+        with tempfile.TemporaryDirectory() as tmp:
+            icon = potions.save_icon(frame.crop((boxes[6][0], boxes[6][1], boxes[6][0] + 46, boxes[6][1] + 46)), base=tmp)
+            legacy = {'name': '마나 엘릭서', 'unit_cost': 620, 'icon': icon, 'reference_height': 900}
+            slots = [legacy]
+            reader = potions.Reader(ocr_fn=ScriptedOcr([50, 536]), base=tmp)
+            # the red potion stays automatic; the blue one inherits the old name and price
+            self.assertEqual(reader.scan(frame, slots, stamp=10.0), [('물약 1', 50), ('마나 엘릭서', 536)])
+            bindings = reader.take_bindings()
+            self.assertEqual(bindings, [(icon, slots[0]['sig'])])
+            self.assertEqual(slots[0]['unit_cost'], 620)
+            self.assertTrue(potions.valid_slot(slots[0]))
+            # persisted settings keep the signature, and the name survives without the old icon file
+            saved = potions.clean_slots(slots)
+            self.assertEqual(saved[0]['sig'], slots[0]['sig'])
+            self.assertTrue(potions.valid_slot({'name': '쭈쭈바', 'unit_cost': 0, 'sig': slots[0]['sig']}))
+            fresh = potions.Reader(ocr_fn=ScriptedOcr([50, 536]), base=tmp)
+            sig_only = [{'name': saved[0]['name'], 'unit_cost': 620, 'sig': saved[0]['sig']}]
+            self.assertEqual(fresh.scan(frame, sig_only, stamp=10.0), [('물약 1', 50), ('마나 엘릭서', 536)])
+
+    @patch.object(tracker, 'shared_ocr_engine', return_value=None)  # other tests may leave a stub engine behind
+    def test_real_screenshot_bar_finds_both_potions_and_no_skills(self, _engine):
+        if potions._get_rec_engine()[0] is None:
+            self.skipTest('OCR model unavailable')
+        frame = Image.open(FIXTURE).convert('RGB')
+        grid = potions.locate_grid(frame)
+        self.assertEqual(grid[:2], (2316, 1211))
+        self.assertEqual(len(potions.grid_cells(grid)), 8)
+        reader = potions.Reader(base=None)
+        self.assertEqual(reader.scan(frame, stamp=10.0), [('물약 1', 50), ('물약 2', 536)])
+        self.assertEqual({p['cell'] for p in reader._identities}, {5, 6})
+
+
+class PotionAutoControllerTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+
+    def test_auto_potions_show_candidates_then_usage_without_any_registration(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(tracker, 'BASE', Path(tmp)):
+            c = Controller(self.app, start_worker=False, restore=False)
+            c.timer.stop()
+            try:
+                self.assertEqual(c.potion_slots, [])
+                c.running = True
+                for stamp, count in ((10.0, 536), (12.0, 536)):
+                    c.potion_results.put((c.generation, 20, stamp, [('물약 1', count), ('물약 2', 50)]))
+                    c.apply_potion_results(stamp)
+                self.assertEqual(c.potion_label.text(), '포션 자동 인식 · 2개')
+                self.assertEqual(c.session.potions.total_used(), 0)
+                for stamp, count in ((14.0, 530), (16.0, 530)):
+                    c.potion_results.put((c.generation, 20, stamp, [('물약 1', count), ('물약 2', 50)]))
+                    c.apply_potion_results(stamp)
+                self.assertEqual(c.session.potions.total_used(), 6)
+                self.assertIn('물약 1 6개', c.potion_label.text())
+                self.assertNotIn('물약 2', c.potion_label.text())
+                menu = c.build_context_menu(); self.addCleanup(menu.deleteLater)
+                gains = next(a for a in menu.actions() if a.text() == '메소·버프').menu()
+                self.assertIn('포션 이름·가격 설정…', [a.text() for a in gains.actions()])
             finally:
                 c.key_repeat.shutdown(); c.start_captures.close(); c._shutdown_probes()
                 c.window.hide(); c.window.deleteLater(); self.app.processEvents()
