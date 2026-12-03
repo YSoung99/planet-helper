@@ -490,6 +490,13 @@ def attach_update_button(c, button):
     resize(c)
 
 
+def refit_if_clipped(c):
+    """Wrapped lines can grow after the height was fixed; refit once they need more room."""
+    layout = c.window.layout()
+    if layout.hasHeightForWidth() and layout.totalHeightForWidth(c.window.width()) > c.window.height():
+        resize(c)
+
+
 def resize(c):
     c.title_label.setText('플래닛 도우미')
     c.mode_button.setText('상세' if c.compact else '접기')
@@ -547,9 +554,12 @@ def resize(c):
     c.window.setFixedWidth(COMPACT_WIDTH if c.compact else DETAILED_WIDTH)
     c.window.layout().activate()
     c.window.adjustSize()
-    c.window.setFixedHeight(
-        max(128, c.window.sizeHint().height()) if c.compact else c.window.sizeHint().height()
-    )
+    height = c.window.sizeHint().height()
+    layout = c.window.layout()
+    if layout.hasHeightForWidth():
+        # sizeHint guesses a width for wrapped labels; measure them at the real width.
+        height = max(height, layout.totalHeightForWidth(c.window.width()))
+    c.window.setFixedHeight(max(128, height) if c.compact else height)
     screen = c.application.screenAt(c.window.pos()) or c.application.primaryScreen()
     rect = screen.availableGeometry()
     c.window.move(

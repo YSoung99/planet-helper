@@ -515,6 +515,22 @@ class ViewTests(unittest.TestCase):
         self.assertEqual(c.session.gap_gain, 0)
         self.assertIn('172,680,532', c.current_label.text())
 
+    def test_long_meso_rate_text_grows_the_window_instead_of_clipping(self):
+        c = self.c
+        c.toggle_display()
+        c.window.show()
+        self.app.processEvents()
+        layout = c.window.layout()
+        long_text = ' · '.join(['시간당 +639만 · 분당 +106,478 · 최근 +2,918만/시 ▲357% · 구간 30:06'] * 4)
+        with patch.object(type(c), 'meso_rate_summary', lambda self, now: (long_text, '')):
+            c.update_meso_display(0)
+        self.app.processEvents()
+        self.assertEqual(c.meso_rate_label.text(), long_text)
+        self.assertGreaterEqual(c.window.height(), layout.totalHeightForWidth(c.window.width()))
+        layout.activate()
+        label = c.meso_rate_label
+        self.assertGreaterEqual(label.height(), label.heightForWidth(label.width()))
+
     def test_six_minute_badge_shows_change_against_the_average(self):
         c = self.c
         session = c.session
