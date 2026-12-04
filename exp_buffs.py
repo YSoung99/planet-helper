@@ -70,6 +70,7 @@ class Detector:
     def __init__(self):
         self.key = None
         self.last_result = None
+        self.last_centers = {}  # kind -> window x of the matched icon's centre
         self.scales = {}
         self.locked_scales = {}  # (kind, frame_size) -> matched scale
         self._scale_hits = {}    # (kind, frame_size) -> (scale, consecutive_count)
@@ -120,6 +121,7 @@ class Detector:
         pixels = np.asarray(corner)
         blank = float(pixels.std()) < 10.0
         locations = {}
+        centers = {}
         for kind, (_, stamp, patches) in templates.items():
             if self._template_stamps.get(kind, stamp) != stamp:
                 self._forget_scales(kind)
@@ -151,6 +153,7 @@ class Detector:
                         self.locked_scales[lock_key] = size
                     matches[kind] = 'active'
                     locations[kind] = point
+                    centers[kind] = round(frame.width * .42 + (point[0] + (size - 6) / 2) / ratio)
                     break
             if matches[kind] != 'active':
                 self._scale_misses[lock_key] = misses + 1
@@ -161,6 +164,7 @@ class Detector:
             if abs(first[0] - second[0]) < 16 and abs(first[1] - second[1]) < 16:
                 matches = dict.fromkeys(matches, 'unknown')
         self.key, self.last_result = key, matches.copy()
+        self.last_centers = centers
         return matches
 
 

@@ -13,6 +13,7 @@ from PySide6.QtWidgets import (
 )
 
 import character_hud
+import buff_expiry
 import exp_buffs
 import goals
 import liquid_glass
@@ -316,6 +317,7 @@ class MenuAndSettingsMixin:
         gains.addAction('메소 큰 변동 기준 금액', self.meso_threshold_settings)
         gains.addAction('이번 측정의 큰 메소 변동 분류…', self.classify_meso_change)
         gains.addSeparator()
+        add_toggle(gains, '버프 1분 미만 알림', self.buff_warn, self.set_buff_warn)
         for kind, label in exp_buffs.LABELS.items():
             gains.addAction(f'{label} 아이콘 등록…',
                             lambda checked=False, key=kind: self.register_buff_icon(key))
@@ -341,6 +343,11 @@ class MenuAndSettingsMixin:
         menu.addSeparator()
         menu.addAction('종료', self.close)
         return menu
+
+    def set_buff_warn(self, enabled):
+        self.buff_warn = bool(enabled)
+        self.buff_expiry = buff_expiry.ExpiryWatch()
+        self.save_config()
 
     def register_buff_icon(self, kind):
         label = exp_buffs.LABELS[kind]

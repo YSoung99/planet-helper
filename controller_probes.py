@@ -3,6 +3,7 @@ import time
 from datetime import datetime
 
 import character_hud
+import buff_expiry
 import exp_buffs
 import hunt_activity
 import map_name
@@ -603,6 +604,11 @@ class MesoAndProbesMixin:
             except Exception as exc:
                 tracker.log_error('경험치 버프 판독', exc)
             try:
+                if window is not None and self.buff_warn:
+                    self.scan_buff_expiry(frame, stamp)
+            except Exception as exc:
+                tracker.log_error('버프 만료 판독', exc)
+            try:
                 if map_name.available():
                     rewards = self.reusable_rewards(generation, stamp)
                     observation = hunt_activity.read(frame, self.hunt_activity_cache, rewards=rewards)
@@ -766,6 +772,25 @@ class MesoAndProbesMixin:
             self.character_recheck_at = now + (self.CHARACTER_RECHECK_SECONDS if confirmed_name else 2.0)
         if self.nickname_sample and now - self.nickname_sample[1] > 15:
             self.set_character_source(None)
+
+    def scan_buff_expiry(self, frame, stamp):
+        """Worker thread: read the buff row's digit colours and update the 1-minute warning state."""
+        watch = self.buff_expiry
+        if self.buff_has_templates:
+            for kind, x in self.buff_detector.last_centers.items():
+                if self.buff_detector.last_result.get(kind) == 'active':
+                    watch.note_match(kind, buff_expiry.slot_at(x, frame.width, frame.height), stamp)
+        watch.update(buff_expiry.scan(frame), stamp)
+
+    def refresh_buff_warning(self, now):
+        """GUI thread: show or hide the buff warning chips from the latest scan (no scanning here)."""
+        text = self.buff_expiry.text(now) if self.buff_warn else ''
+        for chip in (self.buff_warn_chip, self.compact_buff_warn_chip):
+            if chip.text() != text:
+                chip.setText(text)
+                chip.setToolTip('버프 아이콘의 남은 시간이 초 단위(주황색 숫자)로 바뀌었어요' if text else '')
+            if chip.isHidden() == bool(text):
+                chip.setVisible(bool(text))
 
     def apply_buff_results(self, now):
         session = self.session
