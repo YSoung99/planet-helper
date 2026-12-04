@@ -595,6 +595,7 @@ class MesoAndProbesMixin:
                     and retry[0] == self.session.session_id and stamp >= retry[1]):
                 self.map_retry_at = None
                 self.start_map_reading(self.session.session_id, frame, retry=True)
+            self.check_map_change(stamp, frame)
             try:
                 if window is not None and self.buff_has_templates:
                     revision = self.buff_revision

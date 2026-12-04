@@ -16,7 +16,7 @@ BLOCKED_ACK_FILE = 'blocked-ack.json'
 JUMP_REASON = '캐릭터 전환 의심 · 레벨 점프 초과'
 INHERIT_TOLERANCE = .05   # EXP continuity window (share of the level's requirement)
 CACHE_FILE = '.summary-cache.json'
-CACHE_VERSION = 6
+CACHE_VERSION = 7
 _cache_lock = threading.Lock()
 _memory_cache = {}
 
@@ -198,8 +198,11 @@ def summarize(csv_path):
     """One row per record; None when it has no usable hunting time."""
     csv_path = Path(csv_path)
     level = assigned = None
+    map_parts = []
     try:
         summary = json.loads(csv_path.with_suffix('.json').read_text(encoding='utf-8'))
+        import map_segments
+        map_parts = map_segments.valid_segments(summary.get('map_segments'))
         level = summary.get('level')
         assigned = summary.get('character_assigned')
         assigned = assigned if isinstance(assigned, str) and assigned.strip() else None
@@ -242,7 +245,7 @@ def summarize(csv_path):
                 start_exp_raw=(session.first[0] + sum(shift for _, _, shift in session.level_ups)
                                if session.first is not None else None),
                 end_exp_raw=session.last[0] if session.last is not None else None,
-                changes=segments.find_changes(session.minute_snapshots))
+                changes=segments.find_changes(session.minute_snapshots), map_segments=map_parts)
 
 
 def _record_stamp(csv_path):
@@ -481,23 +484,83 @@ def _spot_entry(name, group):
             (meso_sum*3600/meso_sec if meso_sec > 0 else None), meso_count, best)
 
 
+def _row_parts(row):
+    """Split one record into per-map parts: [{name, gain, seconds, meso, meso_seconds, rate}].
+
+    Records with saved map segments attribute each segment's EXP and time to its own map. The record's
+    rate_gain/rate_seconds (which exclude gaps) are shared out in proportion to the segments, so the
+    parts always add up to what the record contributed before. The user's memo stays authoritative:
+    it names the first segment's map, so if it differs from that segment's saved name the user renamed
+    that map, and every segment of that map takes the memo. Without segments (old records) the whole
+    record belongs to its memo, exactly as before.
+    """
+    memo = row['memo']
+    segments = row.get('map_segments') or []
+    total_exp = sum(item['exp'] for item in segments)
+    total_active = sum(item['active'] for item in segments)
+    if not segments or total_active <= 0:
+        return [dict(name=memo, gain=row['rate_gain'], seconds=row['rate_seconds'], meso=row.get('meso'),
+                     meso_seconds=row.get('meso_seconds') or row.get('active', 0), rate=row['per_minute'])]
+    first_key = spot_key(segments[0]['map'])
+    renamed = bool(memo) and spot_key(memo) != first_key
+    meso_value = row.get('meso')
+    meso_duration = row.get('meso_seconds') or row.get('active', 0)
+    own_meso = meso_value is not None and all('meso' in item for item in segments)
+    parts = []
+    for item in segments:
+        share = item['active']/total_active
+        gain = row['rate_gain']*(item['exp']/total_exp if total_exp > 0 else share)
+        meso = (item['meso'] if own_meso else meso_value*share if meso_value is not None else None)
+        parts.append(dict(name=memo if renamed and spot_key(item['map']) == first_key else item['map'],
+                          gain=gain, seconds=row['rate_seconds']*share, meso=meso,
+                          meso_seconds=meso_duration*share,
+                          rate=row['per_minute'] if len(segments) == 1 else None))
+    return parts
+
+
+MIN_BEST_SECONDS = 300  # a short stay on a map is too noisy to be called that map's best rate
+
+
 def _spot_groups(rows, wanted):
-    """Time-weighted sums per spot for rows whose memo test equals `wanted` (True: has a memo)."""
-    rows = [row for row in comparable(rows) if bool(row['memo']) == wanted and row['rate_seconds'] > 0]
-    names = spot_spellings(row['memo'] for row in rows)
-    groups = {}
-    for row in rows:
-        name = names[spot_key(row['memo'])] if wanted else UNKNOWN_SPOT
+    """Time-weighted sums per spot for rows' parts whose name test equals `wanted` (True: has a name)."""
+    rows = [row for row in comparable(rows) if row['rate_seconds'] > 0]
+    parts = [(row, part) for row in rows for part in _row_parts(row) if part['seconds'] > 0]
+    names = spot_spellings(part['name'] for _, part in parts)
+    groups, counted = {}, set()
+    for row, part in parts:
+        if bool(part['name']) != wanted:
+            continue
+        name = names[spot_key(part['name'])] if wanted else UNKNOWN_SPOT
         gained, active, count, meso_sum, meso_sec, meso_count, best = groups.get(name, (0, 0.0, 0, 0, 0.0, 0, 0))
-        meso_val = row.get('meso')
-        meso_duration = row.get('meso_seconds') or row.get('active', 0)
-        if meso_val is not None and meso_duration > 0:
-            meso_sum += meso_val
-            meso_sec += meso_duration
+        if part['meso'] is not None and part['meso_seconds'] > 0:
+            meso_sum += part['meso']
+            meso_sec += part['meso_seconds']
             meso_count += 1
-        groups[name] = (gained+row['rate_gain'], active+row['rate_seconds'], count+1,
-                        meso_sum, meso_sec, meso_count, max(best, row['per_minute']))
+        rate = part['rate']
+        if rate is None and part['seconds'] >= MIN_BEST_SECONDS:
+            rate = part['gain']*60/part['seconds']
+        new_record = (name, row['session_id']) not in counted  # a record visiting a map twice is one record
+        counted.add((name, row['session_id']))
+        groups[name] = (gained+part['gain'], active+part['seconds'], count+new_record,
+                        meso_sum, meso_sec, meso_count, max(best, rate or 0))
     return groups
+
+
+def spot_samples(rows, name):
+    """Per-record EXP/min on one map: [(session_id, EXP/min, hunting seconds)] from comparable records.
+
+    Same attribution as the ranking; a record that visited the map twice gives one sample.
+    """
+    wanted = spot_key(name)
+    found = {}
+    for row in comparable(rows):
+        if row['rate_seconds'] <= 0:
+            continue
+        for part in _row_parts(row):
+            if part['name'] and part['seconds'] > 0 and spot_key(part['name']) == wanted:
+                gain, seconds = found.get(row['session_id'], (0.0, 0.0))
+                found[row['session_id']] = (gain+part['gain'], seconds+part['seconds'])
+    return [(sid, gain*60/seconds, seconds) for sid, (gain, seconds) in found.items()]
 
 
 def by_memo_detailed(rows):

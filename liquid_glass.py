@@ -962,6 +962,8 @@ def build_stylesheet(theme, *, compact=False):
         QFrame#chip QLabel#chipKey {{ color: {t['text_caption']}; font-weight: 500; }}
         QLabel#currentExpLabel {{ color: {t['accent']}; border-color: {t['chip_ok_border']}; }}
         QLabel#chip[tone="warn"] {{ background: {t['chip_warn_bg']}; border-color: {t['chip_warn_border']}; color: {t['eta']}; }}
+        QLabel#chip[tone="up"] {{ background: {t['delta_up_bg']}; color: {t['delta_up_fg']}; }}
+        QLabel#chip[tone="down"] {{ background: {t['delta_down_bg']}; color: {t['delta_down_fg']}; }}
         QLabel#chip[tone="meso"] {{ color: {t['meso']}; }}
         QLabel#chip[tone="ok"] {{ color: {t['accent']}; border-color: {t['chip_ok_border']}; }}
         QFrame#chip QLabel#chipMeso {{ color: {t['meso']}; }}

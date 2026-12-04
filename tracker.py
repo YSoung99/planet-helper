@@ -19,6 +19,7 @@ from datetime import datetime
 from collections import deque, Counter
 from pathlib import Path
 
+import map_segments
 import meso
 import potions
 
@@ -797,6 +798,7 @@ class Session:
         self.gap_gain = 0
         self.last_gap = None
         self.resume_boundary_pending = False
+        self.map_segments = map_segments.MapSegments()
 
     def accept(self, value, now, corroborated=False, baseline_verified=False):
         now = round(now, 3)  # Match the precision of the saved observation ledger.
@@ -1226,7 +1228,7 @@ def load_saved_session(path, level, now):
                     k: candidate[k] for k in (
                         'exp_buff_intervals_seconds', 'meso', 'potions',
                         'character_name', 'character_conflict', 'blocked',
-                        'stop_reason', 'level_ups',
+                        'stop_reason', 'level_ups', 'map_segments',
                     ) if k in candidate
                 }
     except (OSError, ValueError, TypeError, KeyError, AttributeError):
@@ -1239,6 +1241,7 @@ def load_saved_session(path, level, now):
         session.exp_buff_intervals = buffs
     session.meso = meso.SessionMeso(state.get('meso'))
     session.potions = potions.SessionPotions(state.get('potions'))
+    session.map_segments = map_segments.MapSegments.from_summary(state.get('map_segments'))
     nickname = state.get('character_name')
     session.character_conflict = state.get('character_conflict') is True
     if isinstance(nickname, str) and not session.character_conflict:
@@ -1840,6 +1843,10 @@ class MeasurementCore:
             summary['meso'] = self.session.meso.as_dict()
         if self.session.potions.as_dict():
             summary['potions'] = self.session.potions.as_dict()
+        segments = self.session.map_segments.as_summary(
+            self.session.elapsed(now), self.session.last[0]-self.session.first[0], self.session.meso.observed_delta())
+        if segments:
+            summary['map_segments'] = segments
         if self.session.character_name:
             summary['character_name'] = self.session.character_name
         if self.session.character_conflict:
