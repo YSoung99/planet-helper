@@ -27,6 +27,7 @@ from controller_jev import JevMixin
 from controller_menus import MenuAndSettingsMixin
 from controller_probes import MesoAndProbesMixin
 import character_hud
+import buff_expiry
 import exp_buffs
 import hunt_activity
 import jev
@@ -452,6 +453,7 @@ class SharedController(MenuAndSettingsMixin, MesoAndProbesMixin, JevMixin, track
         self.buff_window = None
         self.buff_detector = exp_buffs.Detector()
         self.buff_has_templates = exp_buffs.available(tracker.BASE)
+        self.buff_expiry = buff_expiry.ExpiryWatch()
         self.buff_revision = 0
         self.buff_last_flush = float('-inf')
         self.hunt_activity_lock = threading.Lock()
@@ -501,6 +503,7 @@ class SharedController(MenuAndSettingsMixin, MesoAndProbesMixin, JevMixin, track
         self.auto_start_hold = None
         self.jev_enabled = config.get('jev_enabled', False)
         self.jev_full_screen = config.get('jev_full_screen', True)
+        self.buff_warn = config.get('buff_warn', True)
         self.current_character = config.get('current_character')
         self.nickname_patterns = config.get('nickname_patterns', {})
         self.meso_trade_threshold = config.get('meso_trade_threshold', meso.TRADE_THRESHOLD)
@@ -1145,7 +1148,7 @@ class SharedController(MenuAndSettingsMixin, MesoAndProbesMixin, JevMixin, track
         generation = self.generation
         session = self.session
         models_available = map_name.available()
-        probe = (not confirming and (models_available or (not recent and self.buff_has_templates))
+        probe = (not confirming and (models_available or (not recent and (self.buff_has_templates or self.buff_warn)))
                  and not self.hunt_activity_lock.locked()
                  and stamp >= getattr(self.capture_clients, 'next_activity_scan', 0)
                  and (not recent or stamp >= self.character_recheck_at))
@@ -1408,6 +1411,7 @@ class SharedController(MenuAndSettingsMixin, MesoAndProbesMixin, JevMixin, track
         self.apply_jev_hints(now)
         self.apply_character_results(now)
         self.apply_buff_results(now)
+        self.refresh_buff_warning(now)
         self.apply_meso_results(now)
         self.apply_potion_results(now)
         self.check_efficiency_change()
@@ -1513,7 +1517,7 @@ class SharedController(MenuAndSettingsMixin, MesoAndProbesMixin, JevMixin, track
                 'window_opacity': self.window_opacity, 'theme': getattr(self, 'theme', 'dark'), 'auto_hud': self.auto_hud,
                 'recent_recording': self.recent_recording, 'burning': self.burning,
                 'jev_enabled': self.jev_enabled, 'jev_full_screen': getattr(self, 'jev_full_screen', True),
-                'auto_measure': self.auto_measure,
+                'auto_measure': self.auto_measure, 'buff_warn': getattr(self, 'buff_warn', True),
                 'current_character': getattr(self, 'current_character', None),
                 'nickname_patterns': getattr(self, 'nickname_patterns', {}),
                 'cloud_remote': getattr(self, 'cloud_remote', None),

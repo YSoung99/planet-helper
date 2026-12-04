@@ -194,7 +194,7 @@ def load_settings(path):
     else:
         invalid.append('level')
     for key in ('compact', 'always_on_top', 'auto_hud', 'recent_recording', 'burning', 'jev_enabled',
-                'jev_full_screen', 'auto_measure'):
+                'jev_full_screen', 'auto_measure', 'buff_warn'):
         if key in payload:
             if type(payload[key]) is bool:
                 clean[key] = payload[key]
