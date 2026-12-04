@@ -28,6 +28,7 @@ from controller_menus import MenuAndSettingsMixin
 from controller_probes import MesoAndProbesMixin
 import character_hud
 import exp_buffs
+import goals
 import hunt_activity
 import jev
 import jev_assist
@@ -65,6 +66,9 @@ class LevelValue:
         previous = self.widget.blockSignals(True)
         self.widget.setValue(value)
         self.widget.blockSignals(previous)
+
+
+GOAL_NOTICE_SECONDS = 10
 
 
 def short_exp(value):
@@ -504,6 +508,9 @@ class SharedController(MenuAndSettingsMixin, MesoAndProbesMixin, JevMixin, track
         self.current_character = config.get('current_character')
         self.nickname_patterns = config.get('nickname_patterns', {})
         self.meso_trade_threshold = config.get('meso_trade_threshold', meso.TRADE_THRESHOLD)
+        self.goal_alerts = goals.GoalAlerts(config.get('exp_goal_default'), config.get('break_minutes', 0))
+        self.goal_notice = None
+        self._goal_key = None
         self.meso_region = config.get('meso_region')
         if self.meso_region is not None:
             self.meso_reader.set_manual_roi(self.meso_region)
@@ -1411,6 +1418,7 @@ class SharedController(MenuAndSettingsMixin, MesoAndProbesMixin, JevMixin, track
         self.apply_meso_results(now)
         self.apply_potion_results(now)
         self.check_efficiency_change()
+        self.update_goal_alerts(now, gained)
         self.apply_map_results()
         hunted = self.session.elapsed(now)
         window_key = (self.session.session_id, self.session.started is not None, int(hunted//10),
@@ -1443,6 +1451,9 @@ class SharedController(MenuAndSettingsMixin, MesoAndProbesMixin, JevMixin, track
             footer = self.save_warning or self.audit_warning
         if not self.session.blocked and any(key[0] == self.session.session_id for key in self.capture_failures):
             footer = '시작 화면 저장 실패 · 기록 폴더/용량 확인'
+        if self.goal_notice is not None:
+            if now < self.goal_notice[1]: footer = self.goal_notice[0]
+            else: self.goal_notice = None
         _set_text(self.footer, '● '+footer)
         _set_tooltip(self.footer, ' · '.join(filter(None,[self.session.stop_reason,self.save_warning,self.audit_warning]))
                      if self.session.blocked else warning)
@@ -1486,6 +1497,31 @@ class SharedController(MenuAndSettingsMixin, MesoAndProbesMixin, JevMixin, track
             from display_panel import refit_if_clipped
             refit_if_clipped(self)
 
+    def update_goal_alerts(self, now, gained):
+        """EXP goal chip and break reminder; per tick this is a few comparisons and one chip text check."""
+        alerts, session = self.goal_alerts, self.session
+        hunted = session.active_elapsed(now) if alerts.break_minutes else 0
+        live = self.running and not session.restored
+        for notice in alerts.update(session.session_id, session.first is not None, gained, hunted, live):
+            self.goal_notice = (notice, now + GOAL_NOTICE_SECONDS)
+            self.status.set(notice)
+            QApplication.beep()
+        goal = alerts.goal
+        key = (goal, goals.goal_percent(gained, goal) if goal else None, bool(goal) and gained >= goal)
+        if key == self._goal_key:
+            return
+        self._goal_key = key
+        full = goals.goal_chip_text(gained, goal) if goal else ''
+        short = goals.goal_chip_text_short(gained, goal) if goal else ''
+        for chip, text in ((self.goal_chip, full), (self.compact_goal_chip, short)):
+            chip.setVisible(bool(goal))
+            chip.setText(text)
+            chip.setToolTip(f'이번 측정 목표 {goals.format_goal(goal)} EXP · 총 획득 EXP 기준' if goal else '')
+            style = chip.style()
+            chip.setProperty('tone', 'ok' if key[2] else '')
+            style.unpolish(chip)
+            style.polish(chip)
+
     def update_recent_button(self, now):
         available = (not self.running and self.collect_recent() and self.recent_exp.available(now)
                      and self.recent_exp.source[0] == self.generation)
@@ -1518,6 +1554,8 @@ class SharedController(MenuAndSettingsMixin, MesoAndProbesMixin, JevMixin, track
                 'nickname_patterns': getattr(self, 'nickname_patterns', {}),
                 'cloud_remote': getattr(self, 'cloud_remote', None),
                 'meso_trade_threshold': getattr(self, 'meso_trade_threshold', meso.TRADE_THRESHOLD),
+                'exp_goal_default': getattr(getattr(self, 'goal_alerts', None), 'default_goal', None),
+                'break_minutes': getattr(getattr(self, 'goal_alerts', None), 'break_minutes', 0),
                 'meso_region': getattr(self, 'meso_region', None),
                 'potion_slots': getattr(self, 'potion_slots', []),
             }), encoding='utf-8')
