@@ -239,6 +239,18 @@ def load_settings(path):
             clean['potion_slots'] = potions.clean_slots(raw_slots)
         else:
             invalid.append('potion_slots')
+    if payload.get('exp_goal_default') is not None:
+        value = payload['exp_goal_default']
+        if type(value) is int and 0 < value <= 10**13:
+            clean['exp_goal_default'] = value
+        else:
+            invalid.append('exp_goal_default')
+    if 'break_minutes' in payload:
+        value = payload['break_minutes']
+        if type(value) is int and value in (0, 30, 50, 60, 90):
+            clean['break_minutes'] = value
+        else:
+            invalid.append('break_minutes')
     if 'window_opacity' in payload:
         value = payload['window_opacity']
         if type(value) in (int, float) and math.isfinite(value) and .2 <= value <= 1.0:

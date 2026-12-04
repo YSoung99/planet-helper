@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (
 
 import character_hud
 import exp_buffs
+import goals
 import liquid_glass
 import meso
 import tracker
@@ -280,6 +281,20 @@ class MenuAndSettingsMixin:
         add_toggle(measurement, '대기 중 최근 경험치 모으기', self.recent_recording, self.set_recent_recording)
         add_toggle(measurement, '플래닛 버닝 적용', self.burning, self.set_burning)
         measurement.addAction('연타 설정', self.repeat_settings)
+        measurement.addSeparator()
+        goal = self.goal_alerts.goal
+        measurement.addAction(f'목표 EXP 설정…' + (f' (현재 {goals.format_goal(goal)})' if goal else ''), self.goal_settings)
+        if goal:
+            measurement.addAction('목표 EXP 끄기', lambda: self.set_goal(None))
+        break_menu = measurement.addMenu('사냥 시간 휴식 알림 (사냥 시간 기준, 실제 시간 아님)')
+        break_group = QActionGroup(break_menu)
+        break_group.setExclusive(True)
+        for minutes in goals.BREAK_CHOICES:
+            action = break_menu.addAction('끄기' if not minutes else f'사냥 {minutes}분마다')
+            action.setCheckable(True)
+            action.setChecked(self.goal_alerts.break_minutes == minutes)
+            break_group.addAction(action)
+            action.triggered.connect(lambda checked=False, m=minutes: self.set_break_minutes(m))
 
         recognition = menu.addMenu('게임 인식')
         recognition.addAction(f"현재 캐릭터: {self.current_character or '지정 안 함'}…", self.choose_character)
@@ -364,6 +379,34 @@ class MenuAndSettingsMixin:
         if self.nickname_sample and self.nickname_sample[0] == source and self.nickname_sample[2] == key:
             self.character_candidate = (self.character_candidate[0], name)
             self.set_detected_character((self.character_identity[0], name), corrected=True)
+
+    def goal_settings(self):
+        text, ok = QInputDialog.getText(
+            self.window, '목표 EXP',
+            '이번 측정의 목표 EXP를 입력해 주세요. (예: 3억, 5000만, 300000000)\n총 획득 EXP가 이 값에 닿으면 한 번 알려 드려요.',
+            text=goals.format_goal(self.goal_alerts.goal) if self.goal_alerts.goal else '')
+        if not ok:
+            return
+        value = goals.parse_goal(text)
+        if value is None:
+            QMessageBox.warning(self.window, '목표 EXP', '1 이상의 숫자나 3억, 5000만 같은 형식으로 입력해 주세요.')
+            return
+        self.set_goal(value)
+        answer = QMessageBox.question(self.window, '목표 EXP', '새 측정에도 이 목표를 기본으로 쓸까요?')
+        self.goal_alerts.default_goal = value if answer == QMessageBox.StandardButton.Yes else None
+        self.save_config()
+
+    def set_goal(self, value):
+        session = self.session
+        gained = session.last[0] - session.first[0] if session.first is not None else 0
+        self.goal_alerts.set_goal(value, gained)
+        if value is None:
+            self.goal_alerts.default_goal = None
+            self.save_config()
+
+    def set_break_minutes(self, minutes):
+        self.goal_alerts.set_break(minutes, self.session.active_elapsed(time.monotonic()) if minutes else 0)
+        self.save_config()
 
     def meso_threshold_settings(self):
         text, ok = QInputDialog.getText(
