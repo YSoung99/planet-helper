@@ -414,6 +414,23 @@ class LiquidGlassWidgetAndThemeTests(unittest.TestCase):
         pix = c.auto_checkbox.grab()
         self.assertFalse(pix.isNull())
 
+    def test_footer_buttons_are_full_pills_in_both_views_and_themes(self):
+        c = self.c
+        for theme in ('dark', 'light'):
+            c.set_theme(theme)
+            for compact in (True, False):
+                if c.compact != compact:
+                    c.toggle_display()
+                c.window.show()
+                self.app.processEvents()
+                height = c.toggle_button.height()
+                sheet = liquid_glass.build_stylesheet(theme, compact=compact, footer_btn_height=height)
+                self.assertIn(f'QPushButton[footerPill="true"], QPushButton#toggle[footerPill="true"] {{ border-radius: {height // 2}px; }}', sheet)
+                self.assertEqual(c.footer_btn_height, height)
+                for button in c.footer_buttons:
+                    self.assertEqual(button.height(), height, (theme, compact, button.text()))
+                    self.assertTrue(button.property('footerPill'))
+
     def test_compact_and_detailed_geometry_and_cards_in_both_themes(self):
         c = self.c
         c.potion_slots = [{'name': '맑은물', 'unit_cost': 1600}]

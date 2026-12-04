@@ -122,7 +122,8 @@ def add_row(c, box, title, value):
 def apply_theme(c):
     """Apply the resolved dark/light HUD stylesheet and widget tones."""
     c.resolved_theme = liquid_glass.resolve_theme(getattr(c, 'theme', 'dark'), c.application)
-    c.window.setStyleSheet(build_stylesheet(c.resolved_theme, compact=c.compact))
+    c.window.setStyleSheet(build_stylesheet(c.resolved_theme, compact=c.compact,
+                                          footer_btn_height=getattr(c, 'footer_btn_height', None)))
     for name in (
         'compact_body',
         'summary_card',
@@ -156,7 +157,8 @@ def build(c, config, application, level_value, repeat_bridge=KeyRepeatBridge):
     c.window.setWindowTitle(c.APP_TITLE)
     c.window.setObjectName('panel')
     # Children must be polished with the theme fonts before resize() measures them.
-    c.window.setStyleSheet(build_stylesheet(c.resolved_theme, compact=c.compact))
+    c.window.setStyleSheet(build_stylesheet(c.resolved_theme, compact=c.compact,
+                                          footer_btn_height=getattr(c, 'footer_btn_height', None)))
     c.window.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
     c.window.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, c.always_on_top)
 
@@ -590,6 +592,9 @@ def build(c, config, application, level_value, repeat_bridge=KeyRepeatBridge):
     c.repeat_settings_button.clicked.connect(c.repeat_settings)
     repeat.addWidget(c.repeat_settings_button)
     controls.addLayout(repeat, 1)
+    c.footer_buttons = (c.toggle_button, c.reset_button, c.recent_button, c.repeat_button, c.repeat_settings_button)
+    for button in c.footer_buttons:
+        button.setProperty('footerPill', True)
     c.key_repeat.changed.connect(c.update_repeat)
     application.aboutToQuit.connect(c.key_repeat.shutdown)
     c.window.move(*config.get('position', [application.primaryScreen().availableGeometry().right() - 640, 90]))
@@ -646,6 +651,20 @@ def _arrange_header(c):
             layout.addWidget(widget)
 
 
+def _fit_footer_pills(c):
+    """Pin the footer buttons to one height so the QSS pill radius (half of it) is exact."""
+    for button in c.footer_buttons:
+        button.setFixedHeight(16777215)
+        button.setMinimumHeight(0)
+    height = max(button.sizeHint().height() for button in c.footer_buttons)
+    if height != getattr(c, 'footer_btn_height', None):
+        c.footer_btn_height = height
+        apply_theme(c)
+        c.window.ensurePolished()
+    for button in c.footer_buttons:
+        button.setFixedHeight(height)
+
+
 def resize(c):
     c.title_label.setText('플래닛 도우미')
     c.mode_button.setText('상세' if c.compact else '접기')
@@ -686,6 +705,8 @@ def resize(c):
     for child in c.window.findChildren(QWidget):
         child.ensurePolished()
         child.updateGeometry()
+
+    _fit_footer_pills(c)
 
     c.window.setMinimumSize(0, 0)
     c.window.setMaximumSize(16777215, 16777215)

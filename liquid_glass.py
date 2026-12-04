@@ -861,7 +861,7 @@ class PotionDonut(QWidget):
             painter.drawText(QRectF(0, center + 2, self.width(), 12), Qt.AlignmentFlag.AlignCenter, self.minutes_text)
 
 
-def build_stylesheet(theme, *, compact=False):
+def build_stylesheet(theme, *, compact=False, footer_btn_height=None):
     """Build complete QSS for the main overlay panel in the dark or light solid HUD."""
     t = get_tokens(theme)
     btn_pad = '4px 9px' if compact else '6px 15px'
@@ -876,6 +876,8 @@ def build_stylesheet(theme, *, compact=False):
     big_size = '24px' if compact else '28px'
     chip_pad = '2px 8px' if compact else '4px 10px'
     min_h = '12px' if compact else '14px'
+    # Qt draws a full pill only when the radius is exactly half the button height.
+    footer_radius = (footer_btn_height or (22 if compact else 28)) // 2
 
     return f"""
         QWidget {{ color: {t['text_primary']}; font-size: 12px; }}
@@ -1007,6 +1009,8 @@ def build_stylesheet(theme, *, compact=False):
         QPushButton#toggle:hover {{
             background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 {t['cta_hover_top']}, stop:1 {t['cta_hover_bottom']});
         }}
+
+        QPushButton[footerPill="true"], QPushButton#toggle[footerPill="true"] {{ border-radius: {footer_radius}px; }}
 
         QPushButton#close {{
             background: {t['round_bg']};
