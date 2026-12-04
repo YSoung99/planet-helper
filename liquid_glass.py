@@ -9,6 +9,8 @@ import sys
 from PySide6.QtCore import (
     QAbstractAnimation,
     QEasingCurve,
+    QEvent,
+    QObject,
     QPointF,
     QRectF,
     QSize,
@@ -485,6 +487,38 @@ class GlassCard(QWidget):
         painter.drawPath(path)
 
 
+class PillFitter(QObject):
+    """Round a widget fully: Qt draws a pill only when border-radius is exactly half its height.
+
+    The radius in the shared stylesheet is just a first guess; once the widget has its real
+    height this filter replaces it with a widget-level rule of height // 2.
+    """
+
+    def __init__(self, widget):
+        super().__init__(widget)
+        self._radius = None
+        widget.installEventFilter(self)
+        self.fit()
+
+    @classmethod
+    def attach(cls, widget):
+        if getattr(widget, '_pill_fitter', None) is None:
+            widget._pill_fitter = cls(widget)
+
+    def fit(self):
+        widget = self.parent()
+        radius = widget.height() // 2
+        if radius < 2 or radius == self._radius:
+            return
+        self._radius = radius
+        widget.setStyleSheet(f'* {{ border-radius: {radius}px; }}')
+
+    def eventFilter(self, obj, event):
+        if event.type() in (QEvent.Type.Resize, QEvent.Type.Show):
+            self.fit()
+        return False
+
+
 class GlassPillGroup(QWidget):
     """Glass segmented container for the header tabs (fully rounded pill)."""
 
@@ -861,7 +895,7 @@ class PotionDonut(QWidget):
             painter.drawText(QRectF(0, center + 2, self.width(), 12), Qt.AlignmentFlag.AlignCenter, self.minutes_text)
 
 
-def build_stylesheet(theme, *, compact=False, footer_btn_height=None):
+def build_stylesheet(theme, *, compact=False):
     """Build complete QSS for the main overlay panel in the dark or light solid HUD."""
     t = get_tokens(theme)
     btn_pad = '4px 9px' if compact else '6px 15px'
@@ -876,8 +910,6 @@ def build_stylesheet(theme, *, compact=False, footer_btn_height=None):
     big_size = '24px' if compact else '28px'
     chip_pad = '2px 8px' if compact else '4px 10px'
     min_h = '12px' if compact else '14px'
-    # Qt draws a full pill only when the radius is exactly half the button height.
-    footer_radius = (footer_btn_height or (22 if compact else 28)) // 2
 
     return f"""
         QWidget {{ color: {t['text_primary']}; font-size: 12px; }}
@@ -1009,8 +1041,6 @@ def build_stylesheet(theme, *, compact=False, footer_btn_height=None):
         QPushButton#toggle:hover {{
             background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 {t['cta_hover_top']}, stop:1 {t['cta_hover_bottom']});
         }}
-
-        QPushButton[footerPill="true"], QPushButton#toggle[footerPill="true"] {{ border-radius: {footer_radius}px; }}
 
         QPushButton#close {{
             background: {t['round_bg']};

@@ -414,8 +414,19 @@ class LiquidGlassWidgetAndThemeTests(unittest.TestCase):
         pix = c.auto_checkbox.grab()
         self.assertFalse(pix.isNull())
 
-    def test_footer_buttons_are_full_pills_in_both_views_and_themes(self):
+    def test_pill_controls_are_fully_rounded_in_both_views_and_themes(self):
         c = self.c
+        c.potion_label.setVisible(True)
+        c.compact_potion_chip.setText('물약 8분')
+        c.compact_potion_chip.show()
+        c.potion_chip.setText('물약 8분')
+        c.potion_chip.show()
+        c.drive_chip.setText('드라이브 09:19')
+        c.drive_chip.show()
+        from PySide6.QtWidgets import QPushButton
+        update = QPushButton('업데이트')
+        display_panel.attach_update_button(c, update)
+        self.addCleanup(update.deleteLater)
         for theme in ('dark', 'light'):
             c.set_theme(theme)
             for compact in (True, False):
@@ -423,13 +434,19 @@ class LiquidGlassWidgetAndThemeTests(unittest.TestCase):
                     c.toggle_display()
                 c.window.show()
                 self.app.processEvents()
-                height = c.toggle_button.height()
-                sheet = liquid_glass.build_stylesheet(theme, compact=compact, footer_btn_height=height)
-                self.assertIn(f'QPushButton[footerPill="true"], QPushButton#toggle[footerPill="true"] {{ border-radius: {height // 2}px; }}', sheet)
-                self.assertEqual(c.footer_btn_height, height)
-                for button in c.footer_buttons:
-                    self.assertEqual(button.height(), height, (theme, compact, button.text()))
-                    self.assertTrue(button.property('footerPill'))
+                shown = [w for w in c.window.findChildren(QWidget)
+                         if w.objectName() in display_panel.PILL_NAMES and w.isVisibleTo(c.window)]
+                shown += [b for b in c.footer_buttons if b.isVisibleTo(c.window)]
+                shown += [w for w in (c.compact_meso_chip, c.compact_potion_chip, c.potion_chip, c.drive_chip, update)
+                          if w.isVisibleTo(c.window)]
+                self.assertGreater(len(shown), 8)
+                for widget in shown:
+                    key = (theme, compact, widget.objectName(), widget.text() if hasattr(widget, 'text') else '')
+                    self.assertGreater(widget.height(), 8, key)
+                    self.assertIn(f'border-radius: {widget.height() // 2}px', widget.styleSheet(), key)
+                self.assertEqual(c.close_button.width(), c.close_button.height())
+                for button in (b for b in c.footer_buttons if b.isVisibleTo(c.window)):
+                    self.assertEqual(button.height(), c.toggle_button.height(), (theme, compact, button.text()))
 
     def test_compact_and_detailed_geometry_and_cards_in_both_themes(self):
         c = self.c

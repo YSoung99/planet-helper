@@ -19,6 +19,7 @@ from liquid_glass import (
     GlassSwitch,
     LevelRuler,
     MiniBars,
+    PillFitter,
     PotionDonut,
     StatusPill,
     build_stylesheet,
@@ -122,8 +123,7 @@ def add_row(c, box, title, value):
 def apply_theme(c):
     """Apply the resolved dark/light HUD stylesheet and widget tones."""
     c.resolved_theme = liquid_glass.resolve_theme(getattr(c, 'theme', 'dark'), c.application)
-    c.window.setStyleSheet(build_stylesheet(c.resolved_theme, compact=c.compact,
-                                          footer_btn_height=getattr(c, 'footer_btn_height', None)))
+    c.window.setStyleSheet(build_stylesheet(c.resolved_theme, compact=c.compact))
     for name in (
         'compact_body',
         'summary_card',
@@ -157,8 +157,7 @@ def build(c, config, application, level_value, repeat_bridge=KeyRepeatBridge):
     c.window.setWindowTitle(c.APP_TITLE)
     c.window.setObjectName('panel')
     # Children must be polished with the theme fonts before resize() measures them.
-    c.window.setStyleSheet(build_stylesheet(c.resolved_theme, compact=c.compact,
-                                          footer_btn_height=getattr(c, 'footer_btn_height', None)))
+    c.window.setStyleSheet(build_stylesheet(c.resolved_theme, compact=c.compact))
     c.window.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
     c.window.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, c.always_on_top)
 
@@ -593,8 +592,6 @@ def build(c, config, application, level_value, repeat_bridge=KeyRepeatBridge):
     repeat.addWidget(c.repeat_settings_button)
     controls.addLayout(repeat, 1)
     c.footer_buttons = (c.toggle_button, c.reset_button, c.recent_button, c.repeat_button, c.repeat_settings_button)
-    for button in c.footer_buttons:
-        button.setProperty('footerPill', True)
     c.key_repeat.changed.connect(c.update_repeat)
     application.aboutToQuit.connect(c.key_repeat.shutdown)
     c.window.move(*config.get('position', [application.primaryScreen().availableGeometry().right() - 640, 90]))
@@ -651,18 +648,18 @@ def _arrange_header(c):
             layout.addWidget(widget)
 
 
-def _fit_footer_pills(c):
-    """Pin the footer buttons to one height so the QSS pill radius (half of it) is exact."""
-    for button in c.footer_buttons:
-        button.setFixedHeight(16777215)
-        button.setMinimumHeight(0)
-    height = max(button.sizeHint().height() for button in c.footer_buttons)
-    if height != getattr(c, 'footer_btn_height', None):
-        c.footer_btn_height = height
-        apply_theme(c)
-        c.window.ensurePolished()
-    for button in c.footer_buttons:
-        button.setFixedHeight(height)
+PILL_NAMES = {'chip', 'currentExpLabel', 'chipBtn', 'chipMore', 'headerPillBtn', 'close', 'toggle'}
+
+
+def apply_pills(c):
+    """Round every pill/chip/circle control to half its real height (see PillFitter)."""
+    widgets = [w for w in c.window.findChildren(QWidget) if w.objectName() in PILL_NAMES]
+    widgets += list(c.footer_buttons)
+    update_btn = getattr(c, 'update_button', None)
+    if update_btn is not None:
+        widgets.append(update_btn)
+    for widget in widgets:
+        PillFitter.attach(widget)
 
 
 def resize(c):
@@ -699,14 +696,13 @@ def resize(c):
     c.repeat_settings_button.setVisible(not c.compact)
     c.repeat_button.setToolTip('A·Enter 반복 입력. 자세한 설정은 상세 화면에서 열 수 있습니다.')
     sync_update_indicator(c)
+    apply_pills(c)
 
     apply_theme(c)
     c.window.ensurePolished()
     for child in c.window.findChildren(QWidget):
         child.ensurePolished()
         child.updateGeometry()
-
-    _fit_footer_pills(c)
 
     c.window.setMinimumSize(0, 0)
     c.window.setMaximumSize(16777215, 16777215)
