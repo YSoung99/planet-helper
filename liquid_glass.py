@@ -12,13 +12,14 @@ from PySide6.QtCore import (
     QEvent,
     QObject,
     QPointF,
+    QRect,
     QRectF,
     QSize,
     Qt,
     QVariantAnimation,
 )
 from PySide6.QtGui import QBrush, QColor, QFont, QFontMetricsF, QLinearGradient, QPainter, QPainterPath, QPen
-from PySide6.QtWidgets import QApplication, QCheckBox, QLabel, QSizePolicy, QWidget
+from PySide6.QtWidgets import QAbstractButton, QApplication, QCheckBox, QLabel, QLayout, QSizePolicy, QWidget
 
 VALID_THEMES = ('dark', 'light', 'system')
 THEME_LABELS = (
@@ -517,6 +518,142 @@ class PillFitter(QObject):
         if event.type() in (QEvent.Type.Resize, QEvent.Type.Show):
             self.fit()
         return False
+
+
+class ChipRowLayout(QLayout):
+    """One priority-based pass for a chips row: chips that do not fit collapse into a '+N' pill.
+
+    Owners keep using show()/hide() on their chips. Only chips that are not explicitly hidden
+    compete for the row; the most important ones (lowest priority number) are kept whole, the rest
+    are folded into the overflow pill and parked at zero size. Chips are never clipped, the row
+    never wraps and its width needs are zero, so a fixed-width window never has to grow.
+    """
+
+    def __init__(self, parent=None, spacing=6):
+        super().__init__(parent)
+        self._items = []
+        self._priority = {}
+        self._tail = set()
+        self._overflow = None
+        self._spacing = spacing
+        self._hidden = []
+        self.setContentsMargins(0, 0, 0, 0)
+
+    def add_chip(self, widget, priority, tail=False):
+        """priority: lower is kept first. tail: always shown, pinned to the right edge."""
+        self._priority[widget] = priority
+        if tail:
+            self._tail.add(widget)
+        self.addWidget(widget)
+
+    def set_overflow_chip(self, widget):
+        self._overflow = widget
+        widget.hide()
+        self.addWidget(widget)
+
+    def hidden_widgets(self):
+        """Chips folded into the '+N' pill by the last layout pass, most important first."""
+        return list(self._hidden)
+
+    @staticmethod
+    def chip_text(widget):
+        texts = [widget.text()] if hasattr(widget, 'text') else []
+        texts += [child.text() for child in widget.findChildren(QLabel) + widget.findChildren(QAbstractButton)]
+        return ' '.join(text.strip() for text in texts if text and text.strip()) or widget.accessibleName()
+
+    # ---- QLayout interface
+    def addItem(self, item):
+        self._items.append(item)
+        self.invalidate()
+
+    def count(self):
+        return len(self._items)
+
+    def itemAt(self, index):
+        return self._items[index] if 0 <= index < len(self._items) else None
+
+    def takeAt(self, index):
+        if 0 <= index < len(self._items):
+            item = self._items.pop(index)
+            self.invalidate()
+            return item
+        return None
+
+    def expandingDirections(self):
+        return Qt.Orientation.Horizontal
+
+    def _row_height(self):
+        return max((item.sizeHint().height() for item in self._items if item.widget() is not None), default=0)
+
+    def sizeHint(self):
+        wide = [item.sizeHint().width() for item in self._items
+                if item.widget() is not None and not item.widget().isHidden() and item.widget() is not self._overflow]
+        width = sum(wide) + self._spacing * max(0, len(wide) - 1)
+        return QSize(width, self._row_height())
+
+    def minimumSize(self):
+        return QSize(0, self._row_height())
+
+    def _plan(self, avail):
+        """Return (shown chips in row order, folded chips by priority, overflow pill width)."""
+        chips = [item.widget() for item in self._items
+                 if item.widget() is not None and item.widget() is not self._overflow
+                 and item.widget() not in self._tail and not item.widget().isHidden()]
+        width = {w: w.sizeHint().width() for w in chips}
+        span = lambda group: sum(width[w] for w in group) + self._spacing * max(0, len(group) - 1)
+        if span(chips) <= avail:
+            return chips, [], 0
+        ranked = sorted(chips, key=lambda w: self._priority.get(w, 99))
+        for keep in range(len(ranked) - 1, -1, -1):
+            kept, folded = ranked[:keep], ranked[keep:]
+            self._set_overflow_text(len(folded))
+            pill = self._overflow.sizeHint().width() if self._overflow is not None else 0
+            if span(kept) + (self._spacing if kept else 0) + pill <= avail:
+                return [w for w in chips if w in kept], folded, pill
+        self._set_overflow_text(len(ranked))
+        return [], ranked, 0
+
+    def _set_overflow_text(self, count):
+        pill = self._overflow
+        if pill is not None and pill.text() != f'+{count}':
+            pill.setText(f'+{count}')
+
+    def setGeometry(self, rect):
+        super().setGeometry(rect)
+        tails = [item.widget() for item in self._items if item.widget() in self._tail and not item.widget().isHidden()]
+        tail_width = sum(w.sizeHint().width() for w in tails) + self._spacing * len(tails)
+        shown, folded, pill_width = self._plan(max(0, rect.width() - tail_width))
+        self._hidden = folded
+        height = min(rect.height(), self._row_height()) or rect.height()
+        top = rect.y() + (rect.height() - height) // 2
+        x = rect.x()
+        for item in self._items:
+            widget = item.widget()
+            if widget is None or widget is self._overflow or widget in self._tail or widget.isHidden():
+                continue
+            if widget in shown:
+                width = widget.sizeHint().width()
+                widget.setGeometry(QRect(x, top, width, height))
+                x += width + self._spacing
+            else:
+                widget.setGeometry(QRect(0, 0, 0, 0))
+        pill = self._overflow
+        if pill is not None:
+            if folded and pill_width:
+                pill.setToolTip('\n'.join(self.chip_text(w) for w in folded))
+                pill.setGeometry(QRect(x, top, pill_width, height))
+                if pill.isHidden():
+                    pill.show()
+            else:
+                pill.setToolTip('')
+                if not pill.isHidden():
+                    pill.hide()
+        right = rect.x() + rect.width()
+        for widget in reversed(tails):
+            width = widget.sizeHint().width()
+            right -= width
+            widget.setGeometry(QRect(right, top, width, height))
+            right -= self._spacing
 
 
 class GlassPillGroup(QWidget):

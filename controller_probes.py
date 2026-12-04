@@ -781,11 +781,16 @@ class MesoAndProbesMixin:
             for kind, x in self.buff_detector.last_centers.items():
                 if self.buff_detector.last_result.get(kind) == 'active':
                     watch.note_match(kind, buff_expiry.slot_at(x, frame.width, frame.height), stamp)
-        watch.update(buff_expiry.scan(frame), stamp)
+        if watch.update(buff_expiry.scan(frame), stamp):
+            self.buff_alert_pending = True
 
     def refresh_buff_warning(self, now):
         """GUI thread: show or hide the buff warning chips from the latest scan (no scanning here)."""
         text = self.buff_expiry.text(now) if self.buff_warn else ''
+        if getattr(self, 'buff_alert_pending', False):
+            self.buff_alert_pending = False
+            if text:
+                self.notify(text, now)
         for chip in (self.buff_warn_chip, self.compact_buff_warn_chip):
             if chip.text() != text:
                 chip.setText(text)
