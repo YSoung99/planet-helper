@@ -24,6 +24,7 @@ from PySide6.QtGui import QAction, QColor, QImage, QPainter, QPen, QPixmap, QSho
 from PySide6.QtWidgets import (QApplication, QWidget, QLabel, QPushButton, QSpinBox,
     QVBoxLayout, QHBoxLayout, QGridLayout, QFrame, QFileDialog, QMessageBox, QMenu, QMenuBar, QDialog, QComboBox)
 from controller_jev import JevMixin
+from controller_mapseg import MapSegmentMixin
 from controller_menus import MenuAndSettingsMixin
 from controller_probes import MesoAndProbesMixin
 import character_hud
@@ -344,7 +345,7 @@ class WindowSelection(QDialog):
         super().closeEvent(event)
 
 
-class SharedController(MenuAndSettingsMixin, MesoAndProbesMixin, JevMixin, tracker.MeasurementCore):
+class SharedController(MenuAndSettingsMixin, MesoAndProbesMixin, JevMixin, MapSegmentMixin, tracker.MeasurementCore):
     # ---- Platform hooks (override in linux_app.py / mac_app.py) ----
     APP_TITLE = f'플래닛 도우미 {tracker.APP_VERSION}'
     NATIVE_MENU_BAR = False
@@ -1412,6 +1413,8 @@ class SharedController(MenuAndSettingsMixin, MesoAndProbesMixin, JevMixin, track
         self.apply_potion_results(now)
         self.check_efficiency_change()
         self.apply_map_results()
+        self.apply_map_checks()
+        self.update_map_compare(now)
         hunted = self.session.elapsed(now)
         window_key = (self.session.session_id, self.session.started is not None, int(hunted//10),
                       self.session.ended is not None, self.session.blocked)

@@ -131,10 +131,15 @@ class JevMixin:
                         and attempts == (session_id, 1) and not load_memos().get(session_id)):
                     self.map_retry_at = (session_id, self._monotonic() + self.MAP_RETRY_DELAY)
                 continue
-            if load_memos().get(session_id):
+            memo = load_memos().get(session_id)
+            if memo:
+                if session_id == current_session:
+                    self.session.map_segments.seed(memo)
                 continue  # never overwrite a memo the user already wrote
             try:
                 name = save_memo(session_id, picked or map_name.resolve(raw))
+                if session_id == current_session:
+                    self.session.map_segments.seed(name)
                 if raw:
                     if picked:
                         map_name.learn_alias(raw, picked)  # same misread next time needs no JEV call
