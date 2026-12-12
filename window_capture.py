@@ -128,6 +128,34 @@ def cgimage_to_pil(captured, quartz, image_module):
     return image_module.frombytes('RGB', (width, height), view, 'raw', mode, stride, 1)
 
 
+def _source_rect_plan(roi, width, height, scale):
+    """Return ((sx, sy, sw, sh), (out_w, out_h), (off_x, off_y, crop_w, crop_h)) for sourceRect, or None."""
+    if not (math.isfinite(width) and math.isfinite(height) and math.isfinite(scale)
+            and width > 0 and height > 0 and scale > 0):
+        return None
+    full_w = max(1, round(width * scale))
+    full_h = max(1, round(height * scale))
+    left, top, crop_w, crop_h = pixel_rect(roi, full_w, full_h)
+    if crop_w * crop_h >= full_w * full_h * 0.85:
+        return None
+    sx = math.floor(left / scale)
+    sy = math.floor(top / scale)
+    sr = min(math.ceil(width), math.ceil((left + crop_w) / scale))
+    sb = min(math.ceil(height), math.ceil((top + crop_h) / scale))
+    sw, sh = sr - sx, sb - sy
+    if sx < 0 or sy < 0 or sw < 1 or sh < 1:
+        return None
+    out_w = max(1, round(sw * scale))
+    out_h = max(1, round(sh * scale))
+    if out_w * out_h >= full_w * full_h * 0.85:
+        return None
+    off_x = left - round(sx * scale)
+    off_y = top - round(sy * scale)
+    if off_x < 0 or off_y < 0 or off_x + crop_w > out_w or off_y + crop_h > out_h:
+        return None
+    return (sx, sy, sw, sh), (out_w, out_h), (off_x, off_y, crop_w, crop_h)
+
+
 class WindowCapture:
     CONTENT_TTL = 15.0
     PIXEL_FORMAT_BGRA = 0x42475241  # kCVPixelFormatType_32BGRA
@@ -141,6 +169,12 @@ class WindowCapture:
         self.content = None
         self.content_at = 0
         self._cached_filter = None
+        self._cached_roi_config = None
+
+    def _clear_caches(self):
+        self.content = None
+        self._cached_filter = None
+        self._cached_roi_config = None
 
     def find_window(self, force=False):
         if force or self.content is None or time.monotonic()-self.content_at > self.CONTENT_TTL:
@@ -149,6 +183,7 @@ class WindowCapture:
                 SCShareableContent.getShareableContentExcludingDesktopWindows_onScreenWindowsOnly_completionHandler_(True,False,done))
             self.content_at = time.monotonic()
             self._cached_filter = None
+            self._cached_roi_config = None
         windows = []
         for window in self.content.windows():
             owner = window.owningApplication()
@@ -158,8 +193,7 @@ class WindowCapture:
                     and frame.size.width >= 200 and frame.size.height >= 100):
                 windows.append(window)
         if not windows:
-            self.content = None
-            self._cached_filter = None
+            self._clear_caches()
             raise RuntimeError('MapleStory Worlds 게임 창 대기 · 실행/최소화 상태 확인')
         preferred = next((w for w in windows if int(w.windowID()) == self.preferred_id),None)
         window = preferred or max(windows,key=lambda w:
@@ -177,8 +211,7 @@ class WindowCapture:
         width, height = float(rect.size.width), float(rect.size.height)
         scale = float(content_filter.pointPixelScale())
         if width <= 0 or height <= 0 or scale <= 0:
-            self.content = None
-            self._cached_filter = None
+            self._clear_caches()
             raise RuntimeError('MapleStory Worlds 게임 창 대기 · 실행/최소화 상태 확인')
         configuration = SCStreamConfiguration.alloc().init()
         configuration.setShowsCursor_(False)
@@ -190,7 +223,29 @@ class WindowCapture:
         configuration.setWidth_(max(1, round(width * scale)))
         configuration.setHeight_(max(1, round(height * scale)))
         self._cached_filter = (key, content_filter, width, height, scale, configuration)
+        self._cached_roi_config = None
         return content_filter, width, height, scale, configuration
+
+    def _roi_config(self, window_id, bounds, src_rect, out_size, SCStreamConfiguration):
+        key = (window_id, bounds, src_rect, out_size)
+        cached = getattr(self, '_cached_roi_config', None)
+        if cached is not None and cached[0] == key:
+            return cached[1]
+        cfg = SCStreamConfiguration.alloc().init()
+        if not hasattr(cfg, 'setSourceRect_'):
+            return None
+        cfg.setShowsCursor_(False)
+        cfg.setCapturesAudio_(False)
+        cfg.setIgnoreShadowsSingleWindow_(True)
+        cfg.setShouldBeOpaque_(True)
+        if hasattr(cfg, 'setPixelFormat_'):
+            cfg.setPixelFormat_(self.PIXEL_FORMAT_BGRA)
+        sx, sy, sw, sh = src_rect
+        cfg.setSourceRect_(((sx, sy), (sw, sh)))
+        cfg.setWidth_(out_size[0])
+        cfg.setHeight_(out_size[1])
+        self._cached_roi_config = (key, cfg)
+        return cfg
 
     def snapshot(self, roi=None, legacy_region=None, include_full=False):
         import objc
@@ -205,8 +260,7 @@ class WindowCapture:
             content_filter, width, height, scale, configuration = self._filter_and_config(
                 window, bounds, SCContentFilter, SCStreamConfiguration)
             if width <= 0 or height <= 0:
-                self.content = None
-                self._cached_filter = None
+                self._clear_caches()
                 raise RuntimeError('MapleStory Worlds 게임 창 대기 · 실행/최소화 상태 확인')
             if roi is None and legacy_region is not None:
                 roi = region_from_desktop(legacy_region,bounds)
@@ -216,23 +270,42 @@ class WindowCapture:
                 if abs((width/height)/reference-1) > .02:
                     raise ValueError('게임 창 비율 변경 · 경험치 영역 다시 지정')
             try:
-                captured = _await_callback(lambda done:
-                    SCScreenshotManager.captureImageWithFilter_configuration_completionHandler_(content_filter,configuration,done))
+                plan = None
+                captured = None
                 crop = None
-                if roi is not None:
-                    left,top,crop_width,crop_height=pixel_rect(roi,Quartz.CGImageGetWidth(captured),Quartz.CGImageGetHeight(captured))
-                    crop = (left,top,left+crop_width,top+crop_height)
-                    if not include_full:
-                        captured=Quartz.CGImageCreateWithImageInRect(captured,((left,top),(crop_width,crop_height)))
-                        if captured is None: raise RuntimeError('게임 경험치 영역 잘라내기 실패')
+                used_source_rect = False
+                if roi is not None and not include_full and hasattr(configuration, 'setSourceRect_'):
+                    plan = _source_rect_plan(roi, width, height, scale)
+                if plan is not None:
+                    src_rect, (out_w, out_h), _ = plan
+                    roi_cfg = self._roi_config(int(window.windowID()), bounds, src_rect, (out_w, out_h), SCStreamConfiguration)
+                    if roi_cfg is not None:
+                        captured = _await_callback(lambda done:
+                            SCScreenshotManager.captureImageWithFilter_configuration_completionHandler_(content_filter, roi_cfg, done))
+                        if Quartz.CGImageGetWidth(captured) == out_w and Quartz.CGImageGetHeight(captured) == out_h:
+                            used_source_rect = True
+                        else:
+                            captured = None
+                if captured is None:
+                    captured = _await_callback(lambda done:
+                        SCScreenshotManager.captureImageWithFilter_configuration_completionHandler_(content_filter,configuration,done))
+                    if roi is not None:
+                        left,top,crop_width,crop_height=pixel_rect(roi,Quartz.CGImageGetWidth(captured),Quartz.CGImageGetHeight(captured))
+                        crop = (left,top,left+crop_width,top+crop_height)
+                        if not include_full:
+                            captured=Quartz.CGImageCreateWithImageInRect(captured,((left,top),(crop_width,crop_height)))
+                            if captured is None: raise RuntimeError('게임 경험치 영역 잘라내기 실패')
                 image = cgimage_to_pil(captured, Quartz, Image)
                 if image is None:
                     bitmap = NSBitmapImageRep.alloc().initWithCGImage_(captured)
                     encoded = bitmap.representationUsingType_properties_(NSBitmapImageFileTypePNG,{})
                     image = Image.open(io.BytesIO(bytes(encoded))).convert('RGB')
+                if used_source_rect:
+                    off_x, off_y, crop_w, crop_h = plan[2]
+                    if off_x or off_y or image.size != (crop_w, crop_h):
+                        image = image.crop((off_x, off_y, off_x + crop_w, off_y + crop_h))
             except Exception:
-                self.content = None
-                self._cached_filter = None
+                self._clear_caches()
                 raise
             image.info.update(capture_backend='sck-window',window_id=int(window.windowID()),
                               window_title=str(window.title() or ''),window_bounds=bounds,

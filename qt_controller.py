@@ -110,10 +110,12 @@ def arrival_clock(minutes, now):
 def level_outlook(rate, session, *, now=None):
     """Pieces of the level-up outlook (progress, time left, arrival clock, hourly EXP)."""
     outlook = {'level': f'Lv.{session.level}' if session.level else 'Lv.—', 'progress': None,
-               'minutes': None, 'eta': None, 'clock': None, 'hourly': None}
+               'minutes': None, 'eta': None, 'clock': None, 'hourly': None, 'detail': ''}
     if session.total and session.last:
         outlook['progress'] = max(0.0, min(100.0, session.last[0]/session.total*100))
-    if rate['status'] == 'ready' and rate['cumulative'] and session.total and session.last:
+    # Level-up shifts the previous EXP below zero until the first new reading.
+    if (rate['status'] == 'ready' and rate['cumulative'] and session.total
+            and session.last and session.last[0] >= 0):
         remaining = max(0, session.total-session.last[0])
         minutes = math.ceil(remaining/rate['cumulative'])
         outlook.update(
@@ -121,6 +123,7 @@ def level_outlook(rate, session, *, now=None):
             eta=f'{minutes//60}시간 {minutes%60}분' if minutes >= 60 else f'{minutes}분',
             clock=arrival_clock(minutes, now or datetime.now()),
             hourly=short_exp(rate['cumulative']*60))
+        outlook['detail'] = f"· {outlook['clock']}쯤 · 시간당 {outlook['hourly']}"
     return outlook
 
 
@@ -139,14 +142,18 @@ def level_eta_text(rate, session, *, compact=False, now=None):
             f'({remaining/session.total*100:.1f}% 남음){ups}')
 
 
-def recent_minute_gains(session, now, count=tracker.CHART_MINUTES):
-    """EXP gained in each of the last `count` hunting minutes, oldest first."""
-    if not session.hunt_points or session.started is None:
+def recent_minute_gains(session, count=tracker.CHART_MINUTES):
+    """The latest consecutive confirmed minute totals, oldest first."""
+    latest = session.valid_minute['one']
+    if latest is None:
         return []
-    hunted = session.elapsed(now)
-    minutes = min(count, int(hunted//60))
-    boundaries = [session.hunt_gained_at(hunted-60*i) for i in range(minutes, -1, -1)]
-    return [max(0, b-a) for a, b in zip(boundaries, boundaries[1:])]
+    end = latest['index']
+    gains = []
+    for snapshot in reversed(session.minute_snapshots[max(0, end-count):end]):
+        if snapshot['one'] is None:
+            break
+        gains.append(snapshot['one'])
+    return gains[::-1]
 
 
 class TrackerWindow(QWidget):
@@ -410,6 +417,7 @@ class SharedController(MenuAndSettingsMixin, MesoAndProbesMixin, JevMixin, MapSe
         self.events = queue.Queue()
         self.engine = None
         self.last_update = None
+        self._last_memory_relief = time.monotonic()
         self.scan_seconds = 0
         self.target_seconds = 1.0
         self.preview_frame = self.preview_stamp = None
@@ -528,6 +536,7 @@ class SharedController(MenuAndSettingsMixin, MesoAndProbesMixin, JevMixin, MapSe
         self.region = config.get('region')
         self.window_region = config.get('window_region')
         self.session = tracker.Session(level=config.get('level', 169))
+        self.level_eta_outlook = None
         self.window = TrackerWindow(self)
         from display_panel import build
         build(self, config, application, LevelValue, repeat_bridge=self.repeat_bridge_class())
@@ -557,6 +566,7 @@ class SharedController(MenuAndSettingsMixin, MesoAndProbesMixin, JevMixin, MapSe
                         tracker.log_error('업데이트 연타 상태 확인', exc)
                 checkpoint.unlink(missing_ok=True)
         if warning: self.status.set(warning)
+        self.resume_repeat = resume_repeat
         self.timer = QTimer(); self.timer.timeout.connect(self.poll); self.timer.start(200)
         repeat_requested = start_worker if start_repeat is None else start_repeat
         if repeat_requested:
@@ -674,6 +684,32 @@ class SharedController(MenuAndSettingsMixin, MesoAndProbesMixin, JevMixin, MapSe
             if widget is not None and widget.styleSheet() != projected_style:
                 widget.setStyleSheet(projected_style)
 
+    def update_recent_rate(self, rate):
+        """The rolling rate ends at each accepted sample, independently of the 10 s average."""
+        self.recent_rate_asof = ''
+        self.recent_rate_period = 0.0
+        status = rate['recent_status']
+        if rate['recent'] is not None:
+            value = f"{rate['recent']:,.0f}"
+            period = self.recent_rate_period = rate['recent_seconds']
+            end = max(0, round(rate['asof'] - self.session.started, 3))
+            self.recent_rate_asof = f'{int(end)//60}:{int(end)%60:02d}'
+            start = round(end - period, 3)
+            first = f'{int(start)//60}:{start%60:06.3f}' if start >= 0 else f'시작 전 {-start:g}초'
+            last = f'{int(end)//60}:{end%60:06.3f}'
+            tip = (f'사냥 시간 {first} ~ {last} · {period:g}초 동안 획득한 EXP의 분당 평균'
+                   ' · 마지막 관측마다 갱신 · 경계 사이의 값은 선형 보간')
+        elif status == 'gap':
+            value, tip = '관측 공백', '최근 구간에 10초가 넘는 인식 공백이 있어 계산 보류'
+        elif status == 'warming':
+            value = '집계 중' if self.session.ended is None else '관측 부족'
+            tip = '60초 이상 관측하면 최대 180초의 분당 평균 표시'
+        elif status == 'stale':
+            value, tip = '인식 지연', '새 관측 대기 · 최근 평균 계산 보류'
+        else:
+            value, tip = '—', '60초 이상 관측하면 최대 180초의 분당 평균 표시'
+        set_exp_stat(self.six_label, value, tip)
+
     def update_rate_display(self, now):
         session = self.session
         last = session.samples[-1] if session.samples else None
@@ -683,42 +719,38 @@ class SharedController(MenuAndSettingsMixin, MesoAndProbesMixin, JevMixin, MapSe
             return
         self.rate_inputs_key = inputs
         rate = session.rate_estimate(now)
+        self.update_recent_rate(rate)
+        # A valid reading in the new level can arrive within the same display bucket.
         key = (session.session_id, int(rate['duration']//10), rate['status'], rate['recent_status'],
-               session.ended is not None, rate['age'] > 6, session.level, session.blocked)
+               session.ended is not None, rate['age'] > 6, session.level, session.blocked,
+               bool(session.last and session.last[0] >= 0))
         if key == self.rate_display_key:
             return
         self.rate_display_key = key
         if rate['status'] == 'ready':
             average = f"{rate['cumulative']:,.0f}"
-            if rate['recent'] is not None:
-                recent = f"{rate['recent']:,.0f}"
-            else:
-                recent = '관측 공백' if rate['recent_status'] == 'gap' else '관측 부족'
             observed = max(0, int(rate['asof']-self.session.started))
             info = f'평균 {observed//60}:{observed%60:02d} 관측 기준 · 10초마다 갱신'
             if self.session.ended is not None:
                 info = f'마지막 확인 {observed//60}:{observed%60:02d} 기준 · 정지 기록'
                 if rate['age'] > 6:
                     info += f" · 종료 전 {rate['age']:.0f}초 관측 공백"
-            if rate['recent_seconds'] < 180:
-                info += f" · 최근 {rate['recent_seconds']:.0f}초 구간"
         elif rate['status'] == 'warming':
-            average = recent = '집계 중'
+            average = '집계 중'
             info = f"평균 첫 집계까지 {max(0,math.ceil(60-rate['duration']))}초 · 10초마다 갱신"
             if self.session.ended is not None:
-                average = recent = '관측 부족'
+                average = '관측 부족'
                 info = '정지 기록 · 평균 계산에 필요한 60초 관측 미확보'
         elif rate['status'] == 'stale':
-            average = recent = '인식 지연'
+            average = '인식 지연'
             info = '새 관측 대기 · 평균 계산 보류'
         else:
-            average = recent = '—'
+            average = '—'
             info = '평균은 60초 관측 후 표시 · 10초마다 갱신'
         if self.session.blocked:
             info = '감소 충돌로 정지 · 총량/평균 확인 필요 · '+info
         set_exp_stat(self.minute_label, average, info)
         set_exp_stat(self.compact_average, average, info)
-        set_exp_stat(self.six_label, recent, '최근 3분 관측 기준의 분당 평균 경험치')
         self.rate_info.setText(info)
         for unit in (self.minute_unit, self.compact_average_unit):
             unit.setVisible(rate['status'] == 'ready')
@@ -727,6 +759,7 @@ class SharedController(MenuAndSettingsMixin, MesoAndProbesMixin, JevMixin, MapSe
     def update_level_outlook(self, rate):
         """Level tick ruler rows (detailed and compact) plus the progress column."""
         outlook = level_outlook(rate, self.session)
+        self.level_eta_outlook = outlook
         sentence = level_eta_text(rate, self.session)
         self.level_eta.setText(sentence)
         progress = outlook['progress']
@@ -743,27 +776,56 @@ class SharedController(MenuAndSettingsMixin, MesoAndProbesMixin, JevMixin, MapSe
         else:
             self.level_eta_value.setVisible(True)
             _set_text(self.level_eta_value, f"레벨업까지 {outlook['eta']}")
-            _set_text(self.level_eta_sub, f"· {outlook['clock']}쯤 · 시간당 {outlook['hourly']}")
+            _set_text(self.level_eta_sub, outlook['detail'])
             _set_text(self.compact_level_eta, outlook['eta'])
         for widget in (self.level_text, self.level_eta_value, self.level_eta_sub, self.compact_level_eta,
                        self.level_ruler, self.compact_ruler):
             widget.setToolTip(sentence)
 
+    def update_completed_minute(self, hunted):
+        session = self.session
+        snapshot = session.valid_minute['one']
+        index = snapshot['index'] if snapshot else 0
+        completed = int(hunted//60)
+        held = bool(index and completed > index)
+        key = (session.session_id, session.started is not None, index, held, completed > 0)
+        if key == self.minute_display_key:
+            return
+        self.minute_display_key = key
+        self.minute_gain_held = held
+        self.minute_gain_asof = f'{index}:00' if index else ''
+        tip = '사냥 시간 기준으로 완료된 1분마다 확정'
+        if snapshot is not None:
+            value = f"{snapshot['one']:,.0f}"
+            tip += f' · 사냥 시간 {index-1}분~{index}분 획득량'
+            previous = session.minute_snapshots[index-2] if index > 1 else {}
+            if snapshot.get('gap') or previous.get('gap'):
+                tip += ' · 분 경계 사이의 값은 선형 보간'
+            if index == 1:
+                tip += ' · 첫 획득 포함'
+            if held:
+                tip += ' · 새 구간 확인 대기'
+        elif session.started is None:
+            value = '—'
+        else:
+            value = '확인 대기' if completed else '첫 1분 대기'
+        for widget in (self.recent_minute, self.compact_recent_minute):
+            set_exp_stat(widget, value, tip)
+        self.exp_bars.set_values(recent_minute_gains(session))
+
     def update_window_stats(self, now, hunted):
-        """Last 1 and 6 minutes of hunting time, refreshed every 10 hunting seconds."""
+        """Last 6 minutes of hunting time, refreshed every 10 hunting seconds."""
         session = self.session
         six_heading = '최근 6분 획득'
         six_tip = '사냥 시간 기준 최근 6분 획득량'
         projected = False
         badge_text, badge_tone = '', 'up'
-        one = session.hunt_gain(60, now) if hunted >= 60 else None
         six = session.hunt_gain(360, now) if hunted >= 60 else None
-        if one is None or six is None:
-            one_text = six_text = '첫 1분 대기' if session.started is not None else '—'
+        if six is None:
+            six_text = '첫 1분 대기' if session.started is not None else '—'
             self.minute_info.setText(f'첫 집계까지 {max(0, math.ceil(60-hunted))}초 · 사냥 시간 기준'
                                      if session.started is not None else '첫 증가 후 사냥 시간 기준으로 집계')
         else:
-            one_text = f'{one[0]:,.0f}'
             six_value = six[0]
             # Before 6 hunting minutes exist, project the partial total to 6 minutes.
             if six[1] < 360:
@@ -779,14 +841,11 @@ class SharedController(MenuAndSettingsMixin, MesoAndProbesMixin, JevMixin, MapSe
                     badge_tone = 'up' if change > 0 else 'down'
                     badge_text = f"{'▲' if change > 0 else '▼'} {abs(change)*100:.0f}%"
                     six_tip +=f' · 누적 평균보다 {abs(change)*100:.0f}% {"높음" if change > 0 else "낮음"}'
-            info = '사냥 시간 기준 · 10초마다 갱신'
+            info = '사냥 시간 기준 · 1분 값은 완료 시 확정 · 6분 값은 10초마다 갱신'
             if projected:
                 info += f' · 6분은 {int(six[1]//60)}분 기준 예상'
             self.minute_info.setText(info)
-        for widget in (self.recent_minute, self.compact_recent_minute):
-            set_exp_stat(widget, one_text, '사냥 시간 기준 최근 1분 획득량')
         self._six_projected = projected
-        self.exp_bars.set_values(recent_minute_gains(session, now) if one is not None else [])
         projected_color = liquid_glass.get_tokens(getattr(self, 'resolved_theme', 'dark'))['projected']
         for heading, widget in ((self.six_heading, self.recent_six),
                                 (self.compact_six_heading, self.compact_recent_six)):
@@ -1020,6 +1079,7 @@ class SharedController(MenuAndSettingsMixin, MesoAndProbesMixin, JevMixin, MapSe
     AUTO_START_WINDOW = 60.0
     AUTO_END_SECONDS = 300.0
     AUTO_RESTART_QUIET = 60.0  # EXP quiet this long after an auto end re-arms auto start
+    MEMORY_RELIEF_INTERVAL = 60.0
     auto_measure = False
     auto_start_hold = None
 
@@ -1093,6 +1153,7 @@ class SharedController(MenuAndSettingsMixin, MesoAndProbesMixin, JevMixin, MapSe
             return False
         self.recent_start_source = None
         self.recent_exp.clear()
+        self._last_meso_frame = None
         if hasattr(self, 'jev_frames'):
             self.jev_frames.clear()
         # Share a finished hunt right away; at app exit a daemon upload could be cut off.
@@ -1164,9 +1225,16 @@ class SharedController(MenuAndSettingsMixin, MesoAndProbesMixin, JevMixin, MapSe
         include_full = starting or probe or meso_probe
         if self.auto_hud:
             from auto_hud import AutomaticCapture, HudLocator, HudNotFound
+            ensure_engine = getattr(self, '_ensure_ocr_engine', None)
             if not hasattr(self.capture_clients,'automatic'):
-                self.capture_clients.automatic = AutomaticCapture(self.capture_clients.client, HudLocator(self.engine))
+                locator = HudLocator(self.engine)
+                locator._engine_factory = ensure_engine
+                self.capture_clients.automatic = AutomaticCapture(self.capture_clients.client, locator)
             automatic = self.capture_clients.automatic
+            if self.engine is not None and automatic.locator.engine is None:
+                automatic.locator.engine = self.engine
+            if ensure_engine is not None and getattr(automatic.locator, '_engine_factory', None) is None:
+                automatic.locator._engine_factory = ensure_engine
             if self.auto_rescan.is_set():
                 self.auto_rescan.clear()
                 automatic.reset()
@@ -1177,6 +1245,7 @@ class SharedController(MenuAndSettingsMixin, MesoAndProbesMixin, JevMixin, MapSe
             except HudNotFound:
                 if not recent:
                     self.note_missing_hud(generation, getattr(automatic, 'last_full', None))
+                automatic.last_full = None
                 raise
             self.jev_hud_missing = None
         else:
@@ -1415,7 +1484,11 @@ class SharedController(MenuAndSettingsMixin, MesoAndProbesMixin, JevMixin, MapSe
         self.apply_character_results(now)
         self.apply_buff_results(now)
         self.refresh_buff_warning(now)
-        self.apply_meso_results(now)
+        self._defer_compact_meso = True
+        try:
+            self.apply_meso_results(now)
+        finally:
+            self._defer_compact_meso = False
         self.apply_potion_results(now)
         self.check_efficiency_change()
         self.update_goal_alerts(now, gained)
@@ -1423,6 +1496,7 @@ class SharedController(MenuAndSettingsMixin, MesoAndProbesMixin, JevMixin, MapSe
         self.apply_map_checks()
         self.update_map_compare(now)
         hunted = self.session.elapsed(now)
+        self.update_completed_minute(hunted)
         window_key = (self.session.session_id, self.session.started is not None, int(hunted//10),
                       self.session.ended is not None, self.session.blocked)
         if window_key != self.window_display_key:
@@ -1484,20 +1558,24 @@ class SharedController(MenuAndSettingsMixin, MesoAndProbesMixin, JevMixin, MapSe
             style.polish(self.toggle_button)
         self.update_recent_button(now)
         self.auto_measure_tick(now)
-        if self.preview_frame is not None and self.preview_frame[1] != self.preview_stamp:
-            frame, self.preview_stamp = self.preview_frame
-            frame = frame.convert('RGB')
-            qimage = QImage(frame.tobytes(), frame.width, frame.height, frame.width*3, QImage.Format.Format_RGB888).copy()
-            self.preview.setPixmap(QPixmap.fromImage(qimage).scaled(self.preview.size(), Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.FastTransformation))
-        if self.meso_preview_frame is not None and self.meso_preview_frame[1] != self.meso_preview_stamp:
-            frame, self.meso_preview_stamp = self.meso_preview_frame
-            frame = frame.convert('RGB')
-            qimage = QImage(frame.tobytes(), frame.width, frame.height, frame.width*3, QImage.Format.Format_RGB888).copy()
-            self.meso_preview.setPixmap(QPixmap.fromImage(qimage).scaled(self.meso_preview.size(), Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.FastTransformation))
-        if not self.compact:
-            # Any wrapped line (level-up outlook, meso rate, potions) may have grown this tick.
-            from display_panel import refit_if_clipped
-            refit_if_clipped(self)
+        if now - self._last_memory_relief >= self.MEMORY_RELIEF_INTERVAL:
+            self._last_memory_relief = now
+            tracker.release_process_memory()
+        if self.window.isVisible():
+            if self.preview_frame is not None and self.preview_frame[1] != self.preview_stamp:
+                frame, self.preview_stamp = self.preview_frame
+                frame = frame.convert('RGB')
+                qimage = QImage(frame.tobytes(), frame.width, frame.height, frame.width*3, QImage.Format.Format_RGB888).copy()
+                self.preview.setPixmap(QPixmap.fromImage(qimage).scaled(self.preview.size(), Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.FastTransformation))
+            if self.meso_preview_frame is not None and self.meso_preview_frame[1] != self.meso_preview_stamp:
+                frame, self.meso_preview_stamp = self.meso_preview_frame
+                frame = frame.convert('RGB')
+                qimage = QImage(frame.tobytes(), frame.width, frame.height, frame.width*3, QImage.Format.Format_RGB888).copy()
+                self.meso_preview.setPixmap(QPixmap.fromImage(qimage).scaled(self.meso_preview.size(), Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.FastTransformation))
+            if not self.compact:
+                # Any wrapped line (level-up outlook, meso rate, potions) may have grown this tick.
+                from display_panel import refit_if_clipped
+                refit_if_clipped(self)
 
     def notify(self, text, now):
         """Shared alert path (goal reached, break time, buff expiring): status pill text for a while plus one beep."""
@@ -1531,7 +1609,8 @@ class SharedController(MenuAndSettingsMixin, MesoAndProbesMixin, JevMixin, MapSe
     def update_recent_button(self, now):
         available = (not self.running and self.collect_recent() and self.recent_exp.available(now)
                      and self.recent_exp.source[0] == self.generation)
-        self.recent_button.setEnabled(available)
+        if self.recent_button.isEnabled() != available:
+            self.recent_button.setEnabled(available)
         visible = not self.running and self.auto_hud and self.recent_recording
         if self.recent_button.isHidden() == visible:
             self.recent_button.setVisible(visible)
@@ -1539,19 +1618,23 @@ class SharedController(MenuAndSettingsMixin, MesoAndProbesMixin, JevMixin, MapSe
             resize(self)
         if available:
             first, last = self.recent_exp.points[0], self.recent_exp.points[-1]
-            self.recent_button.setToolTip(f'최근 {int(last[0]-first[0])}초 · {last[1][0]-first[1][0]:,} EXP로 측정을 시작해요')
+            tip = f'최근 {int(last[0]-first[0])}초 · {last[1][0]-first[1][0]:,} EXP로 측정을 시작해요'
         elif not self.recent_permission:
-            self.recent_button.setToolTip('측정 시작으로 화면 기록 권한을 확인해 주세요')
+            tip = '측정 시작으로 화면 기록 권한을 확인해 주세요'
         else:
-            self.recent_button.setToolTip('같은 창과 레벨에서 경험치 증가를 확인하면 포함할 수 있어요')
+            tip = '같은 창과 레벨에서 경험치 증가를 확인하면 포함할 수 있어요'
+        _set_tooltip(self.recent_button, tip)
+
+    def window_settings(self):
+        return {'position': [self.window.x(), self.window.y()], 'compact': self.compact}
 
     def save_config(self):
         try:
             temporary = tracker.BASE/'settings.json.tmp'
             temporary.write_text(json.dumps({
                 'region': self.region, 'window_region': self.window_region,
-                'position': [self.window.x(), self.window.y()], 'level': self.session.level,
-                'compact': self.compact, 'always_on_top': self.always_on_top,
+                **self.window_settings(), 'level': self.session.level,
+                'always_on_top': self.always_on_top,
                 'window_opacity': self.window_opacity, 'theme': getattr(self, 'theme', 'dark'), 'auto_hud': self.auto_hud,
                 'recent_recording': self.recent_recording, 'burning': self.burning,
                 'jev_enabled': self.jev_enabled, 'jev_full_screen': getattr(self, 'jev_full_screen', True),
@@ -1571,13 +1654,15 @@ class SharedController(MenuAndSettingsMixin, MesoAndProbesMixin, JevMixin, MapSe
 
     def close(self): self.window.close()
 
-    def shutdown(self):
+    def shutdown(self, *, quit_application=True):
         self.key_repeat.shutdown()
         if not self.finish_measurement('앱 종료'): return False
         self.save_config(); self.cancel_selection(); self.stop.set(); self.timer.stop()
         self._shutdown_probes()
         self.start_captures.close()
-        self.application.quit(); return True
+        if quit_application:
+            self.application.quit()
+        return True
 
 
 def run_app(controller_class):

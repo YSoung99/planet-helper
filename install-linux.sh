@@ -10,8 +10,16 @@ fi
 "$app_dir/.venv/bin/python" -m pip install --quiet --upgrade pip
 "$app_dir/.venv/bin/python" -m pip install --quiet -r "$app_dir/requirements-linux.lock"
 
+# Load the actual QML scene before changing the active slot. Preview mode
+# never starts capture, touches measurement records or takes the app lock.
+(
+    preview="$(mktemp -d)"
+    trap 'rm -f "$preview/hud.png"; rmdir "$preview"' EXIT
+    QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software PLANET_HELPER_INSTALL_ROOT= \
+        PLANET_EXP_DATA_DIR="$preview" "$app_dir/.venv/bin/python" "$app_dir/linux_app.py" --shot "$preview/hud.png"
+    test -s "$preview/hud.png"
+)
 if [ "${1:-}" = --prepare ]; then
-    QT_QPA_PLATFORM=offscreen "$app_dir/.venv/bin/python" -c 'import sys; sys.path.insert(0, sys.argv[1]); import linux_app' "$app_dir"
     exit 0
 fi
 "$app_dir/.venv/bin/python" "$app_dir/linux_updates.py" reset-current "$app_dir"

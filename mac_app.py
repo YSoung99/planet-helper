@@ -94,9 +94,19 @@ def apply_glass(widget, radius, *, theme='dark', opacity=0.90):
             layer.setMasksToBounds_(True)
         backend = 'blur'
 
+    for target in (frame, content):
+        if hasattr(target, 'setWantsLayer_'):
+            target.setWantsLayer_(True)
+        target_layer = target.layer() if hasattr(target, 'layer') else None
+        if target_layer is not None:
+            target_layer.setCornerRadius_(float(radius))
+            target_layer.setMasksToBounds_(True)
+
     window.setOpaque_(False)
     window.setBackgroundColor_(ns_color.clearColor())
     window.setHasShadow_(True)
+    if hasattr(window, 'invalidateShadow'):
+        window.invalidateShadow()
     return backend
 
 

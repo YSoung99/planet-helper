@@ -68,6 +68,10 @@ def read(frame, cache=None, *, rewards=None):
     if rewards is not None:
         return Observation(frozenset(rewards))
     crop = frame.crop((round(width*.715), round(height*.67), width, round(height*.88)))
+    if crop.height > 180:
+        from PIL import Image
+        scale = 160 / crop.height
+        crop = crop.resize((max(1, round(crop.width * scale)), 160), Image.Resampling.BILINEAR)
     return Observation(reward_types(recognized('rewards', crop, True)))
 
 

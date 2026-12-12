@@ -154,6 +154,10 @@ def build(c, config, application, level_value, repeat_bridge=KeyRepeatBridge):
     c.resolved_theme = liquid_glass.resolve_theme(c.theme, application)
     c.rate_display_key = None
     c.window_display_key = None
+    c.minute_display_key = None
+    c.minute_gain_held = False
+    c.minute_gain_asof = c.recent_rate_asof = ''
+    c.recent_rate_period = 0.0
     c.rate_inputs_key = None
     c.window.setWindowTitle(c.APP_TITLE)
     c.window.setObjectName('panel')

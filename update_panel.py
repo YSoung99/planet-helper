@@ -9,14 +9,14 @@ import time
 from pathlib import Path
 
 from PySide6.QtCore import QTimer
-from PySide6.QtWidgets import QDialog, QHBoxLayout, QLabel, QMessageBox, QPushButton, QVBoxLayout
+from PySide6.QtWidgets import QDialog, QFileDialog, QHBoxLayout, QLabel, QMessageBox, QPushButton, QVBoxLayout
 
 import mac_updates
 import tracker
 
 
 class UpdatePanel:
-    def __init__(self, controller, backend):
+    def __init__(self, controller, backend, *, auto_check=True):
         self.controller = controller
         self.backend = backend
         self.version = backend.version
@@ -41,13 +41,19 @@ class UpdatePanel:
         self.check_button.clicked.connect(self.check)
         self.install_button.clicked.connect(lambda: self.change_version(rollback=False))
         self.rollback_button.clicked.connect(lambda: self.change_version(rollback=True))
+        self.local_button = None
+        if hasattr(backend, 'stage_local'):
+            self.local_button = QPushButton('업데이트 앱 선택…')
+            self.local_button.clicked.connect(self.choose_local_app)
+            row.addWidget(self.local_button)
 
         self.timer = QTimer(controller.window)
         self.timer.timeout.connect(self.receive_result)
         self.periodic = QTimer(controller.window)
         self.periodic.timeout.connect(self.check)
-        self.periodic.start(30 * 60 * 1000)
-        QTimer.singleShot(0, self.check)
+        if auto_check:
+            self.periodic.start(30 * 60 * 1000)
+            QTimer.singleShot(0, self.check)
         self.refresh_buttons()
 
     @property
@@ -71,6 +77,8 @@ class UpdatePanel:
         self.check_button.setEnabled(not self.busy)
         self.install_button.setEnabled(not self.busy and self.release is not None)
         self.rollback_button.setEnabled(not self.busy and self.backend.can_rollback())
+        if self.local_button is not None:
+            self.local_button.setEnabled(not self.busy)
 
     def start(self, operation, task):
         if self._in_flight > 0:
@@ -116,6 +124,17 @@ class UpdatePanel:
 
         self.start('stage', lambda: self.backend.stage(release, rollback))
 
+    def choose_local_app(self):
+        if self.busy:
+            return
+        path, _ = QFileDialog.getOpenFileName(self.dialog, 'QML 업데이트', '', 'macOS 앱 (*.app)')
+        if not path:
+            return
+        if QMessageBox.question(self.dialog, 'QML 업데이트',
+                                '현재 측정과 기록을 저장하고 앱을 교체한 뒤 다시 엽니다.') == QMessageBox.StandardButton.Yes:
+            self.status.setText('업데이트 앱 검증 중…')
+            self.start('stage', lambda: self.backend.stage_local(Path(path)))
+
     def receive_result(self):
         try:
             operation, value, error = self.results.get_nowait()
@@ -134,8 +153,10 @@ class UpdatePanel:
         elif operation == 'check':
             self.release, message = value
             self.status.setText(f'현재 버전 {self.version} · {message}')
-            self.controller.update_button.setText('새 업데이트' if self.release else '업데이트')
-            if hasattr(self.controller, 'options_button'):
+            update_button = getattr(self.controller, 'update_button', None)
+            if update_button is not None:
+                update_button.setText('새 업데이트' if self.release else '업데이트')
+            if update_button is not None and hasattr(self.controller, 'options_button'):
                 import display_panel
                 display_panel.sync_update_indicator(self.controller)
         else:
@@ -169,25 +190,32 @@ class UpdatePanel:
             }
         checkpoint = tracker.BASE / 'pending-update.json'
         process = None
+        failure = '앱을 교체할 수 없습니다.'
         try:
+            if handoff is not None:
+                failure = '측정 이어받기 정보 저장에 실패해 앱 교체를 중단했습니다.'
+                handoff['snapshot_monotonic'] = time.monotonic()
+                records_backup.atomic_write_json(checkpoint, handoff)
+                failure = '앱을 교체할 수 없습니다.'
+            # The helper waits for this process to exit before moving either app.
             process = self.backend.restart(prepared)
             if self.controller.shutdown():
-                if handoff is not None:
-                    handoff['snapshot_monotonic'] = time.monotonic()
-                    try:
-                        records_backup.atomic_write_json(checkpoint, handoff)
-                    except OSError as exc:
-                        tracker.log_error('업데이트 이어받기 저장', exc)
                 return
             self.status.setText('측정 기록 저장에 실패해 앱 교체를 중단했습니다.')
         except (OSError, ValueError) as exc:
             tracker.log_error('앱 교체', exc)
-            self.status.setText('앱을 교체할 수 없습니다.')
-        checkpoint.unlink(missing_ok=True)
-        if process is not None:
-            process.terminate()
-            process.wait()
-        self.backend.discard(prepared)
+            self.status.setText(failure)
+        try:
+            if process is not None:
+                process.terminate()
+                process.wait()
+        finally:
+            try:
+                checkpoint.unlink(missing_ok=True)
+            except OSError as exc:
+                tracker.log_error('업데이트 이어받기 파일 정리', exc)
+            finally:
+                self.backend.discard(prepared)
 
 
 class MacUpdateBackend:

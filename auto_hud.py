@@ -183,12 +183,19 @@ def color_groups(image, kind):
 
 
 class HudLocator:
-    def __init__(self, engine, detector=None):
+    def __init__(self, engine, detector=None, *, engine_factory=None):
         self.engine = engine
         self.detector = detector
+        self._engine_factory = engine_factory
+
+    def _engine(self):
+        if self.engine is None and callable(self._engine_factory):
+            self.engine = self._engine_factory()
+        return self.engine
 
     def read_level(self, image):
         import tracker
+        engine = self._engine()
         levels = []
         w, h = image.size
         for kind in ('orange', 'yellow'):
@@ -198,7 +205,7 @@ class HudLocator:
                 anchor_box = (max(0, x-round(dh*3.2)), max(0, y-3),
                               min(w, right+2), min(h, bottom+3))
                 anchor = image.crop(anchor_box).convert('RGB')
-                anchored, anchor_score = recognize(self.engine, anchor)
+                anchored, anchor_score = recognize(engine, anchor)
                 box = (max(0, x-2), max(0, y-2), min(w, right+2), min(h, bottom+2))
                 if not _LV_PREFIX_RE.match(anchored):
                     lv_width = max(0, x - anchor_box[0])
@@ -207,12 +214,12 @@ class HudLocator:
                     masked_anchor = _mask_level_anchor(anchor, kind)
                     if int((np.asarray(masked_anchor)[:, :lv_width] > 80).sum()) < 8:
                         continue
-                    label, label_score = recognize(self.engine, masked_anchor)
+                    label, label_score = recognize(engine, masked_anchor)
                     if label_score < .90 or not _LV_FULL_RE.fullmatch(label):
                         continue
                     digits = image.crop(box).convert('RGB')
                     level = (classic_level_fallback if kind == 'orange' else new_level_fallback)(
-                        self.engine, anchor, digits, label_reading=(label, label_score))
+                        engine, anchor, digits, label_reading=(label, label_score))
                     if level in tracker.EXP_TABLE:
                         levels.append((level, normalized(box, image.size),
                                        'classic' if kind == 'orange' else 'new'))
@@ -225,7 +232,7 @@ class HudLocator:
                     binary = Image.fromarray(((a[:, :, 0] > 170) & (a[:, :, 1] > 160)
                                              & (a[:, :, 2] < 110)).astype('uint8')*255)
                 readings = [(''.join(raw.split()), score) for raw, score in
-                            (recognize(self.engine, digits), recognize(self.engine, binary))]
+                            (recognize(engine, digits), recognize(engine, binary))]
                 votes = Counter(int(raw) for raw, score in readings
                                 if score >= .90 and re.fullmatch(r'[1-9]\d{0,2}', raw)
                                 and int(raw) in tracker.EXP_TABLE)
@@ -238,7 +245,7 @@ class HudLocator:
                     votes[int(anchored_level)] += 1
                 if not votes or votes.most_common(1)[0][1] < 2:
                     level = (classic_level_fallback if kind == 'orange' else new_level_fallback)(
-                        self.engine, anchor, digits)
+                        engine, anchor, digits)
                     if level in tracker.EXP_TABLE:
                         votes[level] = 2
                 if votes and votes.most_common(1)[0][1] >= 2:
@@ -258,6 +265,7 @@ class HudLocator:
             import logging
             from rapidocr import RapidOCR, ModelType
             import tracker
+            tracker.configure_rapidocr_sessions()
             model = tracker.RESOURCES/'models'/'PP-OCRv6_det_tiny.onnx'
             if not model.is_file():
                 raise HudNotFound('자동 탐색 모델을 찾을 수 없어요')
@@ -266,6 +274,7 @@ class HudLocator:
                 'Global.log_level': 'error',
                 'Det.model_type': ModelType.TINY, 'Det.model_path': str(model),
                 'Det.limit_type': 'max', 'Det.limit_side_len': 1600,
+                'EngineConfig.onnxruntime.enable_cpu_mem_arena': False,
                 'EngineConfig.onnxruntime.intra_op_num_threads': 2,
                 'EngineConfig.onnxruntime.inter_op_num_threads': 1})
             logging.getLogger('RapidOCR').setLevel(logging.ERROR)
@@ -309,7 +318,7 @@ class HudLocator:
         try:
             px, py, pw, ph = pixel_rect(hint.exp_roi, *image.size)
             value, score, _, _ = _read_exp_line(
-                self.engine, image.crop((px, py, px+pw, py+ph)), time.monotonic(), level)
+                self._engine(), image.crop((px, py, px+pw, py+ph)), time.monotonic(), level)
             if value is not None and score >= .85 and consistent_value(value, tracker.EXP_TABLE[level], level):
                 return Hud(level, value, hint.exp_roi, level_roi,
                            image.info.get('window_id'), image.size, ui_kind, level_sig=level_sig)
@@ -352,10 +361,11 @@ class HudLocator:
                     combined = (first[0], min(first[1], second[1]), second[2], max(first[3], second[3]))
                     if combined[2]-combined[0] <= w*.55 and combined not in candidates:
                         candidates.append(combined)
+        engine = self._engine()
         found = []
         for x, y, right, bottom in sorted(candidates, key=lambda b: (-b[1], -(b[2]-b[0])))[:20]:
             value, score, _, _ = _read_exp_line(
-                self.engine, image.crop((x, y, right, bottom)), time.monotonic(), level)
+                engine, image.crop((x, y, right, bottom)), time.monotonic(), level)
             if value is None or not consistent_value(value, tracker.EXP_TABLE[level], level):
                 continue
             roi = None
@@ -381,7 +391,7 @@ class HudLocator:
                 if (px, py, px+pw, py+ph) == (x, y, right, bottom):
                     roi = candidate
                     break
-                checked = _read_exp_line(self.engine, image.crop((px, py, px+pw, py+ph)),
+                checked = _read_exp_line(engine, image.crop((px, py, px+pw, py+ph)),
                                          time.monotonic(), level)[0]
                 if checked == value:
                     roi = candidate
@@ -412,6 +422,16 @@ def exp_image(full, hud):
     return image
 
 
+def _hud_band_signature(image):
+    """Fingerprint the bottom 15% band inspected by HudLocator (both level and EXP)."""
+    w, h = image.size
+    top = max(0, math.floor(h * .85) - 4)
+    strip = image.crop((0, top, w, h))
+    if strip.mode != 'RGB':
+        strip = strip.convert('RGB')
+    return image.size, hashlib.blake2b(strip.tobytes(), digest_size=16).digest()
+
+
 class AutomaticCapture:
     """Own all discovery state on the worker thread, scoped to its generation."""
     FULL_RECHECK_SECONDS = 30.0
@@ -430,6 +450,8 @@ class AutomaticCapture:
         self.content_points = None
         self.tracking_roi = None
         self.level_pixels = None
+        self.last_full = None
+        self._failed_band = None
 
     def _prepare_tracking(self, full, hud):
         from window_capture import pixel_rect
@@ -458,20 +480,28 @@ class AutomaticCapture:
         prev_hud = self.hud
         self.hud = None
         self.last_full = full
+        band_sig = None
+        if prev_hud is None and isinstance(self.locator, HudLocator):
+            band_sig = _hud_band_signature(full)
+            if self._failed_band is not None and self._failed_band[0] == band_sig:
+                raise HudNotFound(self._failed_band[1])
         try:
             if prev_hud is not None and isinstance(self.locator, HudLocator):
                 hud = self.locator.locate(full, hint=prev_hud)
             else:
                 hud = self.locator.locate(full)
-        except HudNotFound:
+        except HudNotFound as exc:
             # Withhold this frame. An already confirmed, recent HUD can recover
             # on the next matching frame without starting a new confirmation.
             if self.gate.count < 3 or self.verified_at is None or now-self.verified_at > 8:
                 self.reset()
+            if prev_hud is None and band_sig is not None:
+                self._failed_band = (band_sig, str(exc))
             raise
         except Exception:
             self.reset()
             raise
+        self._failed_band = None
         if not self.gate.accept(hud, now):
             raise HudNotFound(f'레벨 {hud.level} · 경험치 위치 재확인 {self.gate.count}/3')
         if baseline_set and hud.level != expected_level:
@@ -495,6 +525,7 @@ class AutomaticCapture:
             except (ValueError, RuntimeError):
                 pass
         self._prepare_tracking(full, hud)
+        self.last_full = None
         self.hud, self.next_check = hud, now+self.FULL_RECHECK_SECONDS
         self.verified_at = now
         self.content_points = full.info.get('content_points')

@@ -173,6 +173,20 @@ class MesoAndProbesMixin:
 
     def _refresh_compact_meso(self, now):
         if hasattr(self, 'compact_meso'):
+            session = self.session
+            if (not self.running and session.meso.start is None and session.meso.end is None
+                    and not session.meso.source_changed and not session.potions.items):
+                idle_key = (
+                    session.session_id,
+                    getattr(self, 'idle_meso', None),
+                    self.meso_confirmation.current,
+                    self.meso_rechecking,
+                )
+                if idle_key == getattr(self, '_idle_compact_meso_key', None):
+                    return
+                self._idle_compact_meso_key = idle_key
+            else:
+                self._idle_compact_meso_key = None
             compact_text, compact_tip = self.compact_meso_text(now)
             if self.compact_meso.text() != compact_text:
                 self.compact_meso.setText(compact_text)
@@ -221,6 +235,26 @@ class MesoAndProbesMixin:
 
     def update_meso_display(self, now):
         session = self.session
+        defer_compact = getattr(self, '_defer_compact_meso', False)
+        if (not self.running and session.meso.start is None and session.meso.end is None
+                and not session.meso.source_changed):
+            character = self.meso_character()
+            idle_key = (
+                session.session_id,
+                getattr(self, 'idle_meso', None),
+                character,
+                self.meso_log.change(character),
+                self.meso_confirmation.current,
+                self.meso_rechecking,
+                session.potions.total_used(),
+                session.potions.total_cost(),
+                defer_compact,
+            )
+            if idle_key == getattr(self, '_idle_meso_display_key', None):
+                return
+            self._idle_meso_display_key = idle_key
+        else:
+            self._idle_meso_display_key = None
         text = self.meso_text()
         if text != self.meso_label.text():
             self.meso_label.setText(text)
@@ -244,7 +278,8 @@ class MesoAndProbesMixin:
             self._refresh_meso_pill(now, rate_text, rate_tip)
         if hasattr(self, 'meso_unit'):
             self.meso_unit.setVisible(delta is not None)
-        self._refresh_compact_meso(now)
+        if not defer_compact:
+            self._refresh_compact_meso(now)
         self.update_meso_change_prompt()
 
     def _refresh_meso_pill(self, now, rate_text, rate_tip):
@@ -553,7 +588,8 @@ class MesoAndProbesMixin:
     def read_meso_frame(self, generation, stamp, frame, window, character):
         try:
             if generation == self.generation:
-                self._last_meso_frame = (generation, stamp, frame)
+                keep_frame = bool(getattr(self, 'jev_enabled', False) and getattr(self, 'jev_full_screen', True))
+                self._last_meso_frame = (generation, stamp, frame) if keep_frame else None
                 source = generation, window
                 manual_roi = getattr(self, 'meso_region', None)
                 if self.meso_reader_source != source:
@@ -570,7 +606,7 @@ class MesoAndProbesMixin:
                     self.meso_preview_frame = (self.meso_reader.last_crop.copy(), stamp)
                 if self.running and manual_roi is None:
                     self.locate_inventory(source, stamp, frame)
-                self.meso_results.put((generation, window, stamp, character, value, frame))
+                self.meso_results.put((generation, window, stamp, character, value, frame if keep_frame else None))
         except Exception as exc:
             tracker.log_error('메소 판독', exc)
         finally:
@@ -885,10 +921,16 @@ class MesoAndProbesMixin:
         if not text and self.running:
             text = f'포션 자동 인식 · {getattr(self, "potion_candidates", 0)}개'
         if not text:
+            idle_key = (self.session.session_id, label.isHidden())
+            if not self.running and idle_key == getattr(self, '_idle_potion_key', None):
+                self._refresh_compact_meso(now)
+                return
             self.set_card_line(label, '', visible=False)
             self._refresh_potion_widgets(now, None)
             self._refresh_compact_meso(now)
+            self._idle_potion_key = (self.session.session_id, label.isHidden()) if not self.running else None
             return
+        self._idle_potion_key = None
         self.set_card_line(label, text, visible=True)
         tone = 'low' if self.session.potions.low_supply(active) is not None else ''
         if label.property('tone') != tone:

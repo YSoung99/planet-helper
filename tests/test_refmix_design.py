@@ -153,16 +153,11 @@ class RefmixDesignTests(ControllerCase):
         c = self.c
         series = [70, 74, 66, 78, 30, 24, 62, 72, 76, 70, 68, 64]
 
-        # Replay actual observations so both the rolling windows and the
-        # independently computed chart must agree with the original series.
-        c.session = tracker.Session(171)
-        c.session.accept((0, 0.), 0, baseline_verified=True)
-        c.session.accept((1, 0.), 1)
-        for minute, gain in enumerate(series, 1):
-            c.session.accept((c.session.gained+gain, 0.), 1+60*minute)
-        for n in range(1, len(series)+1):
-            self.assertEqual(c.session.hunt_gain(n*60, 721), (sum(series[-n:]), n*60))
-        self.assertEqual(qt_controller.recent_minute_gains(c.session, 721), series)
+        c.session.minute_snapshots = [
+            {'index': index, 'one': value} for index, value in enumerate(series, 1)
+        ]
+        c.session.valid_minute['one'] = c.session.minute_snapshots[-1]
+        self.assertEqual(qt_controller.recent_minute_gains(c.session), series)
         bars = c.exp_bars
         bars.set_values(series)
         self.assertEqual(bars.low_flags(), [v < 35 for v in series])

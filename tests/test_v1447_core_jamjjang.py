@@ -67,13 +67,21 @@ class CoreV1447Tests(QtCase):
                 self.assertEqual(c.session.first, v1)
                 c.key_repeat.state['enabled'] = True
                 sid = c.session.session_id
+                checkpoint = Path(tmp) / 'pending-update.json'
+
+                helper = Mock()
+
+                def restart(_prepared):
+                    self.assertTrue(c.running)
+                    self.assertEqual(json.loads(checkpoint.read_text())['session_id'], sid)
+                    return helper
 
                 backend = SimpleNamespace(
                     version='1.4.46',
                     can_rollback=lambda: False,
                     latest=lambda: (None, '최신'),
-                    restart=lambda prepared: SimpleNamespace(terminate=lambda: None, wait=lambda: None),
-                    discard=lambda prepared: None,
+                    restart=Mock(side_effect=restart),
+                    discard=Mock(),
                 )
                 with patch.object(UpdatePanel, 'check'):
                     panel = UpdatePanel(c, backend)
@@ -81,8 +89,9 @@ class CoreV1447Tests(QtCase):
                     with patch.object(c.application, 'quit'):
                         panel.apply(('cur', 'next', None))
 
-                checkpoint = Path(tmp) / 'pending-update.json'
                 self.assertTrue(checkpoint.is_file())
+                helper.terminate.assert_not_called()
+                backend.discard.assert_not_called()
                 data = json.loads(checkpoint.read_text(encoding='utf-8'))
                 self.assertEqual(data['session_id'], sid)
                 self.assertEqual(data['phase'], 'hunting')
@@ -102,12 +111,40 @@ class CoreV1447Tests(QtCase):
                     self._cleanup_controller(c2)
 
                 # Failed shutdown must not leave a stale pending-update.json behind.
+                c.stop.clear()
                 c.running = True
                 with patch.object(UpdatePanel, 'check'):
                     panel2 = UpdatePanel(c, backend)
                     with patch.object(c, 'shutdown', return_value=False):
                         panel2.apply(('cur', 'next', None))
                 self.assertFalse(checkpoint.exists())
+                helper.terminate.assert_called_once_with()
+                helper.wait.assert_called_once_with()
+                backend.discard.assert_called_once_with(('cur', 'next', None))
+
+    def test_update_checkpoint_write_failure_keeps_measurement_running(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(tracker, 'BASE', Path(tmp)):
+            with self.controller() as c:
+                c.running = True
+                c.session.accept((10_000_000, round(10_000_000 / c.session.total * 100, 2)),
+                                 1.0, corroborated=True, baseline_verified=True)
+                self.assertIsNotNone(c.session.first)
+                backend = SimpleNamespace(version='1.4.46', can_rollback=lambda: True,
+                                          restart=Mock(), discard=Mock())
+                panel = UpdatePanel(c, backend, auto_check=False)
+                prepared = ('rollback', 'previous')
+                checkpoint = Path(tmp) / 'pending-update.json'
+                with patch.object(records_backup, 'atomic_write_json', side_effect=OSError('disk full')) as write, \
+                     patch.object(c, 'shutdown', wraps=c.shutdown) as shutdown:
+                    panel.apply(prepared)
+                self.assertEqual(write.call_args.args[0], checkpoint)
+                self.assertFalse(checkpoint.exists())
+                self.assertTrue(c.running)
+                self.assertFalse(c.stop.is_set())
+                self.assertIn('이어받기 정보 저장에 실패', panel.status.text())
+                shutdown.assert_not_called()
+                backend.restart.assert_not_called()
+                backend.discard.assert_called_once_with(prepared)
 
     def test_import_zip_and_cloud_pull_preserve_ended_metadata_and_skip_active_session(self):
         try:

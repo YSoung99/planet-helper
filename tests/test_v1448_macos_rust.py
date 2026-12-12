@@ -88,6 +88,8 @@ class CrossPlatformRuntimeDiscoveryTests(unittest.TestCase):
     def test_macos_spec_and_build_script_reference_rust_extension(self):
         root = Path(__file__).resolve().parents[1]
         spec_text = (root / 'PlanetEXP.spec').read_text(encoding='utf-8')
+        self.assertIn('PlanetHelperQML.spec', spec_text)
+        spec_text = (root / 'qml_proto' / 'PlanetHelperQML.spec').read_text(encoding='utf-8')
         self.assertIn('_planet_ocr.so', spec_text)
         self.assertIn('native_ocr', spec_text)
         self.assertTrue(callable(build_macos.build_rust_ocr))

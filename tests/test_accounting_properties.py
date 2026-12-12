@@ -126,8 +126,10 @@ class Accounting(unittest.TestCase):
             for _ in range(6):
                 t += 10
                 s.accept(reading(s, s.gained+gain), t)
-        expected = [6*g for g in gains[-12:]]
-        self.assertEqual(qt_controller.recent_minute_gains(s, t), expected)
+        expected = [6*g for g in gains]
+        expected[0] += first
+        expected = expected[-12:]
+        self.assertEqual(qt_controller.recent_minute_gains(s), expected)
         s.accept(s.last, t+400)
         s.trim_after(t)
         s.finish(t, 'end')
@@ -137,7 +139,7 @@ class Accounting(unittest.TestCase):
             app.save_observation()
             restored = tracker.load_saved_session(Path(folder)/'records'/(s.session_id+'.csv'), 170, 3000)
             for current in (s, restored):
-                self.assertEqual(qt_controller.recent_minute_gains(current, 5000), expected)
+                self.assertEqual(qt_controller.recent_minute_gains(current), expected)
                 self.assertEqual(current.gained, first+6*sum(gains))
                 self.assertEqual(current.elapsed(5000), len(gains)*60)
 
@@ -203,7 +205,7 @@ class Accounting(unittest.TestCase):
             now = (origin + t*1000)/1000
             s.accept(reading(s, (1+t)*gain), now)
         self.assertEqual([r['one'] for r in s.minute_snapshots], [61*gain, 60*gain])
-        self.assertEqual(qt_controller.recent_minute_gains(s, now), [60*gain, 60*gain])
+        self.assertEqual(qt_controller.recent_minute_gains(s), [61*gain, 60*gain])
         self.assertEqual(s.hunt_gain(60, now-.001), (60*gain, 60))
         self.assertIsNone(s._boundary_exp(now+.001)[0])
         self.assertLess(s._boundary_exp(now-.001)[0], s.last[0])

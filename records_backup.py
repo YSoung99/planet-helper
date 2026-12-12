@@ -13,6 +13,7 @@ import time
 import zipfile
 from datetime import datetime
 from pathlib import Path
+from uuid import uuid4
 
 import tracker
 
@@ -281,6 +282,21 @@ def import_zip(source, base=None, *, exclude_sessions=None):
                 if count:
                     _write_json(path, merged); names += count
     return added, skipped, names
+
+
+def manual_backup(base=None, *, exclude_sessions=None):
+    """Write a new local ZIP and return (path, record count), or None if empty."""
+    base = Path(base or tracker.BASE)
+    if not any(name.endswith('.csv') for name in backup_names(
+            records_folder(base), exclude_sessions=exclude_sessions)):
+        return None
+    stamp = datetime.now().strftime('%Y%m%d-%H%M%S')
+    target = base / BACKUP_FOLDER / f'manual-{stamp}-{uuid4().hex}.zip'
+    count = export_zip(target, base, exclude_sessions=exclude_sessions)
+    if not count:
+        target.unlink()
+        return None
+    return target, count
 
 
 def auto_backup(base=None, keep=14, today=None, *, exclude_sessions=None):

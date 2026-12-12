@@ -5,6 +5,11 @@ from operator import itemgetter
 from itertools import chain, pairwise, takewhile
 
 
+# Subtracting long monotonic times can perturb identical millisecond cutoffs.
+# Tolerance must remain far below the ledger's 1 ms resolution.
+TIME_EPS = 1e-7
+
+
 def estimate(samples, anchor, now, ended=None, window=180, minimum=60, idle=0.0,
              gap_seconds=0.0, gap_gain=0, last_gap=None, *, continuous_since=None):
     """`idle` is break time between anchor and the last sample; the cumulative
@@ -32,7 +37,7 @@ def estimate(samples, anchor, now, ended=None, window=180, minimum=60, idle=0.0,
     cutoff = max(start, end-window)
     span = round(end-cutoff, 3)
     result['recent_seconds'] = span
-    if last_gap and last_gap[0] < end and cutoff < last_gap[1]:
+    if last_gap and last_gap[0] < end and cutoff < last_gap[1]-TIME_EPS:
         result['recent_status'] = 'gap'
         return result
     # Session tracks the last interruption. In a known continuous suffix only
@@ -45,9 +50,15 @@ def estimate(samples, anchor, now, ended=None, window=180, minimum=60, idle=0.0,
         points = chain(takewhile(lambda point: point[0] > start, reversed(samples)), (anchor,))
     boundary = None
     for (right, right_exp), (left, left_exp) in pairwise(points):
+        if abs(right-cutoff) <= TIME_EPS:
+            boundary = right_exp
+            break
         if right > cutoff and left < end and round(right-left, 3) > 10:
             result['recent_status'] = 'gap'
             return result
+        if abs(left-cutoff) <= TIME_EPS:
+            boundary = left_exp
+            break
         if left <= cutoff <= right:
             boundary = left_exp+(right_exp-left_exp)*(cutoff-left)/(right-left)
             break

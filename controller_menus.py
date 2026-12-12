@@ -2,9 +2,11 @@
 from contextlib import nullcontext
 from datetime import datetime
 from pathlib import Path
+from queue import Empty, SimpleQueue
 import threading
 import time
 
+from PySide6.QtCore import QTimer
 from PySide6.QtGui import QActionGroup
 from PySide6.QtWidgets import (
     QComboBox, QDialog, QFileDialog, QGridLayout, QHBoxLayout,
@@ -129,6 +131,59 @@ class MenuAndSettingsMixin:
             f'새 기록 {added}개를 추가했어요.\n'
             f'이미 있는 기록 {skipped}개는 그대로 두었어요.\n'
             f'사냥터·캐릭터 이름 {names}개를 합쳤어요.')
+
+    def backup_records_now(self):
+        import records_backup
+
+        title = '사냥 기록 로컬 백업'
+        if getattr(self, '_manual_backup_timer', None) is not None:
+            QMessageBox.information(self.window, title, '이미 백업을 만드는 중이에요.')
+            return
+
+        base = tracker.BASE
+        active_at_request = self._active_session_exclusions() or set()
+        results = SimpleQueue()
+        timer = QTimer(self.window)
+
+        def exclusions():
+            return active_at_request | (self._active_session_exclusions() or set())
+
+        def work():
+            try:
+                results.put((records_backup.manual_backup(base, exclude_sessions=exclusions), None))
+            except Exception as exc:
+                results.put((None, exc))
+
+        def finish():
+            try:
+                result, error = results.get_nowait()
+            except Empty:
+                return
+            timer.stop()
+            timer.deleteLater()
+            self._manual_backup_timer = None
+            if error is not None:
+                tracker.log_error('수동 기록 백업', error)
+                self.status.set('로컬 백업 실패')
+                QMessageBox.warning(self.window, title, f'백업을 저장하지 못했어요.\n{error}')
+            elif result is None:
+                self.status.set('백업할 완료 기록 없음')
+                QMessageBox.information(self.window, title,
+                                        '백업할 완료 기록이 없어요. 측정을 마친 뒤 다시 눌러 주세요.')
+            else:
+                path, count = result
+                self.status.set(f'기록 {count}개 로컬 백업 완료')
+                QMessageBox.information(self.window, title, f'기록 {count}개를 저장했어요.\n{path}')
+
+        self._manual_backup_timer = timer
+        timer.timeout.connect(finish)
+        self.status.set('로컬 백업 중…')
+        worker = threading.Thread(target=work, name='manual-records-backup', daemon=True)
+        try:
+            worker.start()
+        except RuntimeError as exc:
+            results.put((None, exc))
+        timer.start(100)
 
     def run_auto_backup(self):
         """Daily copy of the records, in the background so startup stays quick."""
@@ -578,20 +633,30 @@ class MenuAndSettingsMixin:
             named = sum(1 for slot in self.potion_slots if slot.get('sig') or slot.get('icon'))
             self.status.set(f'포션 설정 {named}개 저장됨' if self.potion_slots else '포션 설정 모두 삭제됨 · 자동 이름 사용')
 
-    def show_history(self):
+    def show_history(self, *, anchor=None, filters=None):
         existing = getattr(self, 'history_dialog', None)
         if existing is not None:
             try:
                 if existing.isVisible():
+                    if filters is not None:
+                        existing.apply_history_filters(*filters)
                     existing.raise_()
                     existing.activateWindow()
-                    return
+                    return existing
             except RuntimeError:
                 pass
         from record_history import build_dialog
         self.history_dialog = build_dialog(self)
+        if filters is not None:
+            self.history_dialog.apply_history_filters(*filters)
+        if anchor is not None and anchor.screen() is not None:
+            area = anchor.screen().availableGeometry()
+            self.history_dialog.resize(min(area.width(), self.history_dialog.width()),
+                                       min(area.height(), self.history_dialog.height()))
+            self.history_dialog.move(area.center() - self.history_dialog.rect().center())
         self.history_dialog.show()
         self.history_dialog.raise_()
+        return self.history_dialog
 
     def choose_character(self):
         """New records carry this name unless OCR reads one or the record is edited later."""

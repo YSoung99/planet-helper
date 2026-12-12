@@ -571,6 +571,48 @@ class ViewTests(ControllerCase):
         self.assertEqual(c.six_badge.property('tone'), 'down')
         self.assertTrue(c.six_badge.text().startswith('▼ '))
 
+    def test_previous_minute_waits_for_a_confirmed_boundary_and_holds_during_gaps(self):
+        c = self.c
+        session = c.session
+        baseline = 172_680_132
+
+        def accept(stamp, gain):
+            exp = baseline + gain
+            session.accept((exp, exp / session.total * 100), stamp)
+
+        def check(stamp, value, *, held=False):
+            with patch('time.monotonic', return_value=stamp):
+                c.poll()
+            self.assertEqual(c.recent_minute.text(), value)
+            self.assertEqual(c.compact_recent_minute.text(), value)
+            self.assertEqual(c.minute_gain_held, held)
+
+        accept(0, 0)
+        accept(1, 0)
+        for stamp in range(2, 62):
+            accept(stamp, min(10_000_000, 1_000_000 + (stamp-2)*200_000))
+        check(61, '첫 1분 대기')
+        check(62, '확인 대기')
+        accept(64, 10_000_000)
+        check(64, '10,000,000')
+
+        for stamp in range(65, 126):
+            gain = 10_000_000 + min(8_000_000, max(0, stamp-74)*200_000)
+            accept(stamp, gain)
+            if stamp in (72, 102, 121):
+                self.assertNotEqual(session.hunt_gain(60, stamp)[0], 10_000_000)
+                check(stamp, '10,000,000')
+            elif stamp == 122:
+                check(stamp, '8,000,000')
+                self.assertEqual(c.exp_bars.values, [10_000_000, 8_000_000])
+
+        accept(190, 18_000_000)
+        check(190, '8,000,000', held=True)
+        for stamp in range(191, 303):
+            accept(stamp, 18_000_000)
+        check(302, '0')
+        self.assertEqual(c.exp_bars.values, [])
+
     def test_both_views_show_the_same_time_and_six_minute_statistics(self):
         c = self.c
         session = c.session

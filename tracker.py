@@ -23,21 +23,19 @@ from pathlib import Path
 import map_segments
 import meso
 import potions
+from rates import TIME_EPS
 
 RESOURCES = Path(getattr(sys, '_MEIPASS', Path(__file__).resolve().parent))
 BASE = Path(os.environ.get('PLANET_EXP_DATA_DIR') or (
     Path.home()/'Library'/'Application Support'/'Maple Planet Helper Auto Trial'
     if sys.platform == 'darwin' else Path(__file__).resolve().parent))
-APP_VERSION = '1.4.60'
+APP_VERSION = '1.4.64'
 MAX_BOUNDARY_GAP = 10.0
 BURNING_MAX_LEVEL = 120  # Planet Up & Up grants one bonus level, capped at 120.
 CHART_MINUTES = 12
 HUNT_WINDOW_KEEP = 60 * CHART_MINUTES
 _stamp = itemgetter(0)
 LEDGER_HEADER = ['관측 시각', '현재 경험치', '퍼센트', '사냥 초', '총 획득 경험치', '상태']
-# Smaller than the 1 ms ledger resolution, larger than cancellation error
-# when subtracting two monotonic timestamps on a long-running machine.
-TIME_EPS = 1e-7
 ERROR_LOG_MAX_BYTES = 64_000
 ERROR_LOG_KEEP_BYTES = 48_000
 ERROR_LOG_MAX_FRAMES = 8
@@ -422,6 +420,93 @@ class TwoTierOcr:
             return self.medium(rgb)
 
 
+_RAPIDOCR_SESS_PATCHED = False
+_MEMORY_RELIEF_LOCK = threading.Lock()
+_MEMORY_RELIEF_FN = None
+_MEMORY_RELIEF_CHECKED = False
+
+
+def configure_rapidocr_sessions():
+    """Ensure RapidOCR disables ORT mem_pattern whenever CPU mem arena is disabled."""
+    global _RAPIDOCR_SESS_PATCHED
+    if _RAPIDOCR_SESS_PATCHED:
+        return True
+    try:
+        from rapidocr.inference_engine.onnxruntime import OrtInferSession
+    except Exception:
+        return False
+    orig = getattr(OrtInferSession, '_init_sess_opts', None)
+    if orig is None:
+        return False
+    if getattr(orig, '_planet_mem_pattern_patched', False):
+        _RAPIDOCR_SESS_PATCHED = True
+        return True
+
+    @staticmethod
+    def _init_sess_opts(cfg):
+        sess_opt = orig(cfg)
+        if not getattr(sess_opt, 'enable_cpu_mem_arena', True):
+            sess_opt.enable_mem_pattern = False
+        return sess_opt
+
+    _init_sess_opts.__func__._planet_mem_pattern_patched = True
+    OrtInferSession._init_sess_opts = _init_sess_opts
+    _RAPIDOCR_SESS_PATCHED = True
+    return True
+
+
+def _resolve_memory_relief():
+    global _MEMORY_RELIEF_FN, _MEMORY_RELIEF_CHECKED
+    if _MEMORY_RELIEF_CHECKED:
+        return _MEMORY_RELIEF_FN
+    with _MEMORY_RELIEF_LOCK:
+        if _MEMORY_RELIEF_CHECKED:
+            return _MEMORY_RELIEF_FN
+        try:
+            import ctypes
+            if sys.platform == 'darwin':
+                libc = ctypes.CDLL('/usr/lib/libSystem.B.dylib')
+                libc.malloc_default_zone.restype = ctypes.c_void_p
+                libc.malloc_zone_pressure_relief.argtypes = [ctypes.c_void_p, ctypes.c_size_t]
+                libc.malloc_zone_pressure_relief.restype = ctypes.c_size_t
+
+                def _darwin_relief():
+                    zone = libc.malloc_default_zone()
+                    if zone:
+                        libc.malloc_zone_pressure_relief(zone, 0)
+                        return True
+                    return False
+
+                _MEMORY_RELIEF_FN = _darwin_relief
+            elif sys.platform.startswith('linux'):
+                libc = ctypes.CDLL('libc.so.6')
+                libc.malloc_trim.argtypes = [ctypes.c_size_t]
+                libc.malloc_trim.restype = ctypes.c_int
+
+                def _linux_relief():
+                    return bool(libc.malloc_trim(0))
+
+                _MEMORY_RELIEF_FN = _linux_relief
+        except Exception:
+            _MEMORY_RELIEF_FN = None
+        _MEMORY_RELIEF_CHECKED = True
+        return _MEMORY_RELIEF_FN
+
+
+def release_process_memory(*, collect=True):
+    """Return aged freed malloc blocks (e.g. macOS Malloc Large empty cache) back to the OS."""
+    if collect:
+        import gc
+        gc.collect()
+    fn = _resolve_memory_relief()
+    if fn is None:
+        return False
+    try:
+        return bool(fn())
+    except Exception:
+        return False
+
+
 def create_ocr_engine(*, prefer_native=True):
     if prefer_native and (sys.platform.startswith('linux') or sys.platform == 'darwin'):
         try:
@@ -435,7 +520,9 @@ def create_ocr_engine(*, prefer_native=True):
 
     import logging
     from rapidocr import RapidOCR, LangRec, ModelType, OCRVersion
+    configure_rapidocr_sessions()
     params = {'Rec.model_type': ModelType.MEDIUM,
+              'EngineConfig.onnxruntime.enable_cpu_mem_arena': False,
               'EngineConfig.onnxruntime.intra_op_num_threads': 2,
               'EngineConfig.onnxruntime.inter_op_num_threads': 1,
               'Global.use_det': False, 'Global.use_cls': False, 'Global.log_level': 'error'}
@@ -450,6 +537,7 @@ def create_ocr_engine(*, prefer_native=True):
             fast = RapidOCR(params={
                 'Rec.lang_type': LangRec.EN, 'Rec.ocr_version': OCRVersion.PPOCRV4,
                 'Rec.model_type': ModelType.MOBILE, 'Rec.model_path': str(fast_model),
+                'EngineConfig.onnxruntime.enable_cpu_mem_arena': False,
                 'EngineConfig.onnxruntime.intra_op_num_threads': 2,
                 'EngineConfig.onnxruntime.inter_op_num_threads': 1,
                 'Global.use_det': False, 'Global.use_cls': False, 'Global.log_level': 'error'})
@@ -598,13 +686,14 @@ class LineReader:
                 if owner is not None:
                     owner.last_scored_readings = None if scored is None else list(scored)
             else:
+                rgb_image = image if image.mode == 'RGB' else image.convert('RGB')
                 try:
                     value, score, raw, self.last_readings = self.native(
-                        image.convert('RGB'), EXP_TABLE.get(level), allow_fast=use_fast)
+                        rgb_image, EXP_TABLE.get(level), allow_fast=use_fast)
                 except TypeError:
                     if use_fast:
                         value, score, raw, self.last_readings = self.native(
-                            image.convert('RGB'), EXP_TABLE.get(level))
+                            rgb_image, EXP_TABLE.get(level))
                     else:
                         native_unsupported = True
                 if self.native_memo_seconds and not native_unsupported:
@@ -1052,7 +1141,7 @@ class Session:
                 end = self.started+index*60
                 for key, span in (('one', 1), ('six', 6)):
                     start = self.started+max(0, index-span)*60
-                    if left < end and start < right:
+                    if left < end-TIME_EPS and start < right-TIME_EPS:
                         snapshot[key] = None
             self.minute_snapshots.append(snapshot)
             for key in self.valid_minute:
@@ -1473,29 +1562,50 @@ class MeasurementCore:
             reader = None
             previous_capture = None
             recent_previous = None
+            recent_failures = 0
             collect_recent = getattr(self, 'collect_recent', lambda: False)
             psutil.cpu_percent()  # Prime sampling; the first result is not meaningful.
-            import mss
+            capture = None
             from PIL import Image, ImageOps
-            with mss.MSS() as capture:
+
+            def wait_recent(wait_until):
+                while not self.stop.is_set() and not self.running and collect_recent():
+                    remaining = wait_until - time.monotonic()
+                    if remaining <= 0:
+                        self.stop.wait(0)
+                        break
+                    if self.stop.wait(min(0.5, remaining)):
+                        break
+
+            def ensure_engine():
+                nonlocal reader
+                if self.engine is None:
+                    self.engine = create_ocr_engine()
+                register_shared_engine(self.engine)
+                if reader is None:
+                    reader = LineReader(self.engine)
+                    reader.arbiter = getattr(self, 'jev_arbiter', None)
+                    reader.native_memo_seconds = 2.0
+                return self.engine
+
+            self._ensure_ocr_engine = ensure_engine
+
+            try:
                 self.worker_ready = True
                 while not self.stop.is_set():
                     recent = not self.running
                     if recent and not collect_recent():
-                        self.stop.wait(.2); continue
+                        self.stop.wait(.5); continue
+                    if not recent:
+                        recent_failures = 0
                     generation, region = self.generation, dict(self.region or {})
                     session = self.session
                     cycle_started = time.monotonic()
                     try:
                         cpu_started = sum(process.cpu_times()[:2])
                         system_load = psutil.cpu_percent()
-                        if self.engine is None:
-                            self.engine = create_ocr_engine()
-                        register_shared_engine(self.engine)
-                        if reader is None:
-                            reader = LineReader(self.engine)
-                            reader.arbiter = getattr(self, 'jev_arbiter', None)
-                            reader.native_memo_seconds = 2.0
+                        if self.engine is not None:
+                            ensure_engine()
                         from temporal_ocr import verify, save_rejected, save_conflict, usable_image
                         verification_wait = 0.0
 
@@ -1507,6 +1617,7 @@ class MeasurementCore:
                             return interrupted
 
                         def take_frame(force=False, *, confirming=False):
+                            nonlocal capture
                             capture_started = time.monotonic()
                             capture_wall = time.time()
                             custom_capture = getattr(self, 'capture_frame', None)
@@ -1528,6 +1639,9 @@ class MeasurementCore:
                                     else:
                                         image = custom_capture(region)
                                 else:
+                                    if capture is None:
+                                        import mss
+                                        capture = mss.MSS().__enter__()
                                     image = capture_image(capture, region)
                             capture_finished = time.monotonic()
                             observed = (capture_started+capture_finished)/2
@@ -1535,13 +1649,18 @@ class MeasurementCore:
                                                image.info.get('window_region'), image.info.get('detected_level'),
                                                image.info.get('ui_kind'), image.info.get('capture_backend'), image.size)
                             pixels = np.asarray(image)
-                            orange = ((pixels[:,:,0]>130)&(pixels[:,:,1]>60)&(pixels[:,:,0]>pixels[:,:,1]*1.1)&(pixels[:,:,2]<80)).mean()
+                            r = pixels[:, :, 0]
+                            g = pixels[:, :, 1]
+                            orange = ((r > 130) & (g > 60)
+                                      & (r.astype(np.uint16) * 10 > g.astype(np.uint16) * 11)
+                                      & (pixels[:, :, 2] < 80)).mean()
                             blank = not usable_image(image)
                             if blank or orange>.02:
                                 value,score,raw,reused = None,0,'화면/설명창 가림 · 판독 보류',False
                                 variants=[]
                                 medium_checked = False
                             else:
+                                ensure_engine()
                                 level = image.info.get('detected_level', session.level)
                                 allow_fast = recent or (session.first is not None
                                                         and session.decrease_count == 0
@@ -1601,8 +1720,10 @@ class MeasurementCore:
                             lambda: generation != self.generation or recent == self.running or self.stop.is_set()
                             or (recent and not collect_recent()), wait_for_confirmation,
                             level=observed_level)
-                        has_fast_tier = (getattr(reader, 'native', None) is not None
-                                         or getattr(reader, 'fast', None) is not None)
+                        has_fast_tier = reader is not None and (
+                            getattr(reader, 'native', None) is not None
+                            or getattr(reader, 'fast', None) is not None
+                        )
 
                         def _recheck_with_medium(src_frames, prechecked=None):
                             from temporal_ocr import decide, pixel_hash
@@ -1673,10 +1794,11 @@ class MeasurementCore:
                             self.events.put((generation, value, '', frame['score'], None, stamp,
                                              {'recent': True, 'source': source,
                                               'source_changed': evidence['reason'] == 'source_changed'}))
+                            recent_failures = 0
                             work = max(0, time.monotonic()-cycle_started-verification_wait)
                             cpu = max(0, sum(process.cpu_times()[:2])-cpu_started)
                             period = max(2.0, load_control.period(system_load, work, cpu))
-                            self.stop.wait(max(0, period-(time.monotonic()-cycle_started)))
+                            wait_recent(cycle_started + period)
                             continue
                         frame=selected or frames[-1]
                         image=frame['image'];observed_at=frame['observed_at']
@@ -1687,7 +1809,7 @@ class MeasurementCore:
                             self.scan_seconds = 0
                         previous_capture = (generation, observed_at)
                         details=dict(cached=frame['reused'],covered=frame['covered'],image=image.copy(),
-                            ocr_engine='rust' if reader.native is not None else 'python',
+                            ocr_engine='rust' if (reader is not None and reader.native is not None) else 'python',
                             full_game_image=image.info.get('full_game_image'),
                             capture_started_wall=frame['capture_wall'],
                             capture_finished_wall=frame['capture_wall']+frame['capture_finished']-frame['capture_started'],
@@ -1727,10 +1849,12 @@ class MeasurementCore:
                         self.events.put((generation,frame['value'] if selected else None,frame['raw'],frame['score'],None,observed_at,details))
                     except Exception as exc:
                         if recent:
+                            recent_failures += 1
                             recent_previous = None
                             self.events.put((generation, None, '', 0, str(exc), time.monotonic(),
                                              {'recent': True, 'source_changed': True}))
-                            self.stop.wait(max(0, 2.0-(time.monotonic()-cycle_started)))
+                            backoff = min(6.0, 2.0 + max(0, recent_failures - 1) * 1.0)
+                            wait_recent(cycle_started + backoff)
                             continue
                         if isinstance(exc, subprocess.TimeoutExpired):
                             reason = '화면 캡처 시간 초과'
@@ -1746,6 +1870,12 @@ class MeasurementCore:
                                           'level_from':getattr(exc,'old',None),'level_to':getattr(exc,'level',None)}))
                     period = self.scan_period() if hasattr(self, 'scan_period') else self.target_seconds
                     self.stop.wait(max(0, period - (time.monotonic() - cycle_started)))
+            finally:
+                if capture is not None:
+                    try:
+                        capture.__exit__(None, None, None)
+                    except Exception:
+                        pass
         finally:
             backend = getattr(_capture_state,'backend',None)
             if backend is not None:

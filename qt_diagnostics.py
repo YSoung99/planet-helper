@@ -20,6 +20,8 @@ def run_diagnostics(application, report_path):
     from macos_support import has_capture_permission
     from window_capture import WindowCapture,pixel_rect
 
+    if application.platformName() != 'cocoa':
+        raise RuntimeError('Window capture requires Cocoa. Use --offline-test-report for offscreen diagnostics.')
     controller = Controller(application,start_worker=False,restore=False)
     controller.show(); application.processEvents()
     report = {'version':tracker.APP_VERSION,'python':platform.python_version(),

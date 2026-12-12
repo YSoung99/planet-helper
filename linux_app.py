@@ -3,6 +3,7 @@
 Shared behaviour is in qt_controller.py so the macOS app gets the same changes.
 """
 import os
+import sys
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
@@ -29,6 +30,27 @@ def apply_kwin_blur(widget, radius):
         win = connection.create_resource_object('window', int(widget.winId()))
         atom = connection.intern_atom('_KDE_NET_WM_BLUR_BEHIND_REGION')
         win.change_property(atom, Xatom.CARDINAL, 32, region)
+        connection.sync()
+    finally:
+        connection.close()
+    return True
+
+
+def apply_x11_pin(widget, enabled):
+    """Toggle _NET_WM_STATE_ABOVE / STAYS_ON_TOP on an X11/XWayland window."""
+    from Xlib import X, display, protocol
+
+    connection = display.Display()
+    try:
+        message = protocol.event.ClientMessage(
+            window=int(widget.winId()),
+            client_type=connection.intern_atom('_NET_WM_STATE'),
+            data=(32, [int(enabled),
+                       connection.intern_atom('_NET_WM_STATE_ABOVE'),
+                       connection.intern_atom('_NET_WM_STATE_STAYS_ON_TOP'), 1, 0]),
+        )
+        connection.screen().root.send_event(
+            message, event_mask=X.SubstructureRedirectMask | X.SubstructureNotifyMask)
         connection.sync()
     finally:
         connection.close()
@@ -81,23 +103,9 @@ class Controller(SharedController):
         return super().apply_pin(enabled)
 
     def set_x11_pin(self, enabled):
-        from Xlib import X, display, error, protocol
+        from Xlib import error
         try:
-            connection = display.Display()
-            try:
-                message = protocol.event.ClientMessage(
-                    window=int(self.window.winId()),
-                    client_type=connection.intern_atom('_NET_WM_STATE'),
-                    data=(32, [int(enabled),
-                               connection.intern_atom('_NET_WM_STATE_ABOVE'),
-                               connection.intern_atom('_NET_WM_STATE_STAYS_ON_TOP'), 1, 0]),
-                )
-                connection.screen().root.send_event(
-                    message, event_mask=X.SubstructureRedirectMask | X.SubstructureNotifyMask)
-                connection.sync()
-            finally:
-                connection.close()
-            return True
+            return apply_x11_pin(self.window, enabled)
         except (error.DisplayConnectionError, error.XError) as exc:
             tracker.log_error('맨 위 고정', exc)
             self.status.set('맨 위 고정 변경 실패 · 창 연결 확인')
@@ -154,7 +162,21 @@ def main():
             refresh_desktop_icon(Path.home(), tracker.RESOURCES / 'planet-helper-icon.png')
         except OSError as exc:
             tracker.log_error('앱 메뉴 아이콘 변경', exc)
-    run_app(Controller)
+    # Existing launchers and staged releases both enter here. Preserve the
+    # widget-based diagnostic harness and an explicit recovery UI.
+    reports = {'--self-test-report', '--offline-test-report', '--auto-test-report'}
+    if '--widgets' in sys.argv[1:]:
+        sys.argv.remove('--widgets')
+        return run_app(Controller)
+    if any(arg.partition('=')[0] in reports for arg in sys.argv[1:]):
+        return run_app(Controller)
+
+    os.environ['PLANET_EXP_DATA_DIR'] = str(tracker.BASE)
+    os.environ.pop('PLANET_HELPER_QML_INSTALL_ROOT', None)
+    sys.path.insert(0, str(Path(__file__).resolve().parent / 'qml_proto'))
+    import run_compact
+    return run_compact.main()
 
 
-if __name__ == '__main__': main()
+if __name__ == '__main__':
+    raise SystemExit(main())

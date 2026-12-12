@@ -36,8 +36,8 @@ def app_version(app):
         return plistlib.load(stream)['CFBundleShortVersionString']
 
 
-def latest(current, asset_name=ASSET):
-    request = Request(f'https://api.github.com/repos/{REPO}/releases/latest',
+def latest(current, asset_name=ASSET, repo=REPO):
+    request = Request(f'https://api.github.com/repos/{repo}/releases/latest',
                       headers={'Accept': 'application/vnd.github+json'})
     try:
         with urlopen(request, timeout=10, context=ssl.create_default_context(cafile=certifi.where())) as response:
@@ -47,12 +47,12 @@ def latest(current, asset_name=ASSET):
             return None, 'GitHub에 공개된 릴리스가 없습니다.'
         raise
     tag = release['tag_name']
-    verified = _release_asset(release, asset_name)
+    verified = _release_asset(release, asset_name, repo=repo)
     if version(tag) > version(current) and verified is not None:
         return verified, f'{tag} 업데이트 가능'
     if version(tag) > version(current) or not any(
             asset.get('name') == asset_name for asset in release.get('assets', [])):
-        request = Request(f'https://api.github.com/repos/{REPO}/releases?per_page=10',
+        request = Request(f'https://api.github.com/repos/{repo}/releases?per_page=10',
                           headers={'Accept': 'application/vnd.github+json'})
         try:
             with urlopen(request, timeout=10, context=ssl.create_default_context(cafile=certifi.where())) as response:
@@ -63,7 +63,7 @@ def latest(current, asset_name=ASSET):
             candidates = [found for item in releases
                           if not item.get('draft') and not item.get('prerelease')
                           and version(item.get('tag_name', ''))
-                          and (found := _release_asset(item, asset_name)) is not None]
+                          and (found := _release_asset(item, asset_name, repo=repo)) is not None]
             if candidates:
                 newest = max(candidates, key=lambda found: version(found.tag))
                 if version(newest.tag) > version(current):
@@ -75,13 +75,13 @@ def latest(current, asset_name=ASSET):
     return None, f'{tag} 릴리스에 검증 가능한 설치 파일이 없습니다.'
 
 
-def _release_asset(release, asset_name):
+def _release_asset(release, asset_name, repo=REPO):
     tag = release.get('tag_name', '')
     if not version(tag):
         return None
     for asset in release.get('assets', []):
         digest = asset.get('digest') or ''
-        url = f'https://github.com/{REPO}/releases/download/{tag}/{asset_name}'
+        url = f'https://github.com/{repo}/releases/download/{tag}/{asset_name}'
         if (asset.get('name') == asset_name and asset.get('browser_download_url') == url
                 and re.fullmatch(r'sha256:[a-f0-9]{64}', digest)
                 and type(asset.get('size')) is int and 0 < asset['size'] <= 1024**3):

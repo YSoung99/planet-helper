@@ -141,12 +141,25 @@ class LiquidGlassPlatformHooksTests(unittest.TestCase):
         class FakeFrame:
             def __init__(self):
                 self._subs = []
+                self.wants_layer = False
+                self._layer = types.SimpleNamespace(
+                    radius=None,
+                    masked=None,
+                    setCornerRadius_=lambda r: setattr(self._layer, 'radius', r),
+                    setMasksToBounds_=lambda b: setattr(self._layer, 'masked', b),
+                )
 
             def subviews(self):
                 return list(self._subs)
 
             def addSubview_positioned_relativeTo_(self, sub, pos, rel):
                 self._subs.append(sub)
+
+            def setWantsLayer_(self, flag):
+                self.wants_layer = flag
+
+            def layer(self):
+                return self._layer
 
         class FakeGlassView:
             @classmethod
@@ -234,6 +247,9 @@ class LiquidGlassPlatformHooksTests(unittest.TestCase):
             self.assertEqual(effect.tint[0], 'rgba')
             self.assertFalse(win1.opaque)
             self.assertTrue(win1.shadow)
+            self.assertTrue(frame1.wants_layer)
+            self.assertEqual(frame1.layer().radius, 20.0)
+            self.assertTrue(frame1.layer().masked)
 
             # Re-applying dark theme reuses the same NSGlassEffectView without duplicating subviews.
             backend2 = mac_app.apply_glass(widget, 20, theme='dark', opacity=0.9)

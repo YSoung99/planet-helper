@@ -136,20 +136,55 @@ def _find_onnxruntime_library(resources, platform=None):
     raise ImportError('ONNX Runtime shared library is unavailable')
 
 
+def _shared_session(model):
+    """Use RapidOCR's ORT binding, retaining the native CPU and memory policy."""
+    import numpy as np
+    import onnxruntime as ort
+
+    options = ort.SessionOptions()
+    options.enable_cpu_mem_arena = False
+    options.enable_mem_pattern = False
+    options.inter_op_num_threads = options.intra_op_num_threads = 1
+    options.add_session_config_entry('session.intra_op.allow_spinning', '0')
+    session = ort.InferenceSession(str(model), sess_options=options, providers=['CPUExecutionProvider'])
+    name = session.get_inputs()[0].name
+    dictionary = session.get_modelmeta().custom_metadata_map['character']
+
+    def infer(data, height, width):
+        tensor = np.frombuffer(data, dtype=np.float32).reshape(1, 3, height, width)
+        return session.run(None, {name: tensor})[0]
+
+    return infer, dictionary
+
+
 def open_recognizer(resources):
     Recognizer = _load_recognizer_class(resources)
-    library = _find_onnxruntime_library(resources)
     medium = _find_model(resources, 'PP-OCRv6_rec_medium.onnx')
     fast = _find_model(resources, 'en_PP-OCRv4_rec_mobile.onnx')
-    return NativeOcr(Recognizer(str(library), str(medium),
-                                str(fast) if fast.is_file() else None))
+    has_fast = fast.is_file()
+    if sys.platform == 'darwin':
+        # macOS wheels embed ORT in the pybind module. Loading the C API dylib
+        # alongside it would register the same Objective-C classes twice.
+        if not hasattr(Recognizer, 'shared'):
+            raise ImportError('Rebuild the macOS OCR extension for shared ONNX Runtime')
+        try:
+            recognizer = Recognizer.shared(_shared_session(medium), _shared_session(fast) if has_fast else None)
+        except Exception as exc:
+            raise RuntimeError(f'Cannot initialize shared ONNX Runtime: {exc}') from exc
+    else:
+        library = _find_onnxruntime_library(resources)
+        recognizer = Recognizer(str(library), str(medium), str(fast) if has_fast else None)
+    return NativeOcr(recognizer, has_fast=has_fast)
 
 
 class NativeOcr:
-    def __init__(self, recognizer):
+    def __init__(self, recognizer, *, has_fast=False):
         self.recognizer = recognizer
         self.lock = threading.RLock()
         self._local = threading.local()
+        if has_fast and hasattr(recognizer, 'text_fast'):
+            self.fast_lock = self.lock
+            self.fast = self._run_fast
 
     @property
     def last_scored_readings(self):
@@ -163,6 +198,15 @@ class NativeOcr:
         height, width, _ = rgb.shape
         with self.lock:
             text, score = self.recognizer.text(rgb.tobytes(), width, height)
+        return SimpleNamespace(txts=(text,), scores=(score,))
+
+    def _run_fast(self, rgb, **_kwargs):
+        height, width, _ = rgb.shape
+        with self.lock:
+            result = self.recognizer.text_fast(rgb.tobytes(), width, height)
+        if result is None:
+            return SimpleNamespace(txts=(), scores=())
+        text, score = result
         return SimpleNamespace(txts=(text,), scores=(score,))
 
     def read_exp(self, rgb, total, *, allow_fast=True):

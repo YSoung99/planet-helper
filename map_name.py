@@ -43,6 +43,7 @@ def _get_engine():
         if _engine is None:
             import logging
             from rapidocr import RapidOCR, LangRec, ModelType, OCRVersion
+            tracker.configure_rapidocr_sessions()
             models = Path(tracker.RESOURCES)/'models'
             _engine = RapidOCR(params={
                 'Global.use_cls': False, 'Global.log_level': 'error',
@@ -50,6 +51,7 @@ def _get_engine():
                 'Det.limit_type': 'max', 'Det.limit_side_len': 1600,
                 'Rec.lang_type': LangRec.KOREAN, 'Rec.ocr_version': OCRVersion.PPOCRV5,
                 'Rec.model_type': ModelType.MOBILE, 'Rec.model_path': str(models/KOREAN_MODEL),
+                'EngineConfig.onnxruntime.enable_cpu_mem_arena': False,
                 'EngineConfig.onnxruntime.intra_op_num_threads': 1,
                 'EngineConfig.onnxruntime.inter_op_num_threads': 1})
             logging.getLogger('RapidOCR').setLevel(logging.ERROR)
@@ -73,10 +75,12 @@ def _get_digit_engine():
             try:
                 import logging
                 from rapidocr import RapidOCR, LangRec, ModelType, OCRVersion
+                tracker.configure_rapidocr_sessions()
                 engine = RapidOCR(params={
                     'Global.use_det': False, 'Global.use_cls': False, 'Global.log_level': 'error',
                     'Rec.lang_type': LangRec.EN, 'Rec.ocr_version': OCRVersion.PPOCRV4,
                     'Rec.model_type': ModelType.MOBILE, 'Rec.model_path': str(model),
+                    'EngineConfig.onnxruntime.enable_cpu_mem_arena': False,
                     'EngineConfig.onnxruntime.intra_op_num_threads': 1,
                     'EngineConfig.onnxruntime.inter_op_num_threads': 1})
                 logging.getLogger('RapidOCR').setLevel(logging.ERROR)

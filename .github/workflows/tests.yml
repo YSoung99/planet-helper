@@ -77,9 +77,9 @@ jobs:
           file _planet_ocr.so
           python -c "import native_ocr, tracker; eng = tracker.create_ocr_engine(); assert isinstance(eng, native_ocr.NativeOcr), type(eng); print('NativeOcr OK:', eng)"
           if [ "$RUNNER_OS" = Linux ]; then
-            xvfb-run -a python -m unittest -v tests/test_v1447_engine_codex.py tests/test_v1448_macos_rust.py
+            xvfb-run -a python -m unittest -v tests/test_v1447_engine_codex.py tests/test_v1448_macos_rust.py tests/test_ocr_runtime.py
           else
-            python -m unittest -v tests/test_v1447_engine_codex.py tests/test_v1448_macos_rust.py
+            python -m unittest -v tests/test_v1447_engine_codex.py tests/test_v1448_macos_rust.py tests/test_ocr_runtime.py
           fi
           rm -f _planet_ocr.so
       - name: Verify Linux installation and version switch
@@ -125,4 +125,51 @@ jobs:
           updates.switch(root, 'v1.4.6-smoke', '.')
           assert updates.state(root) == {'current': '.', 'previous': 'v1.4.6-smoke'}
           assert (root / 'settings.json').is_file()
+          PYTEST
+      - name: Verify Linux QML installation, offscreen render, and version switch
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          root="$(mktemp -d)"
+          trap 'rm -rf "$root"' EXIT
+          git archive HEAD | tar -x -C "$root"
+          python -m venv --system-site-packages "$root/.venv"
+          HOME="$root/test-home" PLANET_HELPER_SKIP_RUST_BUILD=1 "$root/install-linux-qml.sh"
+          desktop="$root/test-home/.local/share/applications/planet-helper-qml.desktop"
+          launcher="$root/test-home/.local/bin/planet-helper-qml"
+          cmp "$root/planet-helper-icon.png" "$root/test-home/.local/share/icons/planet-helper-qml.png"
+          grep -Fx "Icon=$root/test-home/.local/share/icons/planet-helper-qml.png" "$desktop"
+          grep -Fx "X-KDE-DBUS-Restricted-Interfaces=org.kde.KWin.ScreenShot2" "$desktop"
+          test -x "$launcher"
+          "$root/.venv/bin/python" "$root/qml_proto/run_compact.py" --shot "$root/det.png"
+          "$root/.venv/bin/python" "$root/qml_proto/run_compact.py" --compact --shot "$root/cmp.png"
+          test -s "$root/det.png" -a -s "$root/cmp.png"
+          app="$root/.planet-helper-qml-versions/v1.4.60-smoke"
+          mkdir -p "$app"
+          git archive HEAD | tar -x -C "$app"
+          python -m venv --system-site-packages "$app/.venv"
+          PLANET_HELPER_SKIP_RUST_BUILD=1 "$app/install-linux-qml.sh" --prepare
+          HOME="$root/test-home" "$launcher" &
+          parent=$!
+          trap 'kill "$parent" 2>/dev/null || true; rm -rf "$root"' EXIT
+          for attempt in {1..50}; do
+            if test -s "$root/.app.lock"; then break; fi
+            sleep .2
+          done
+          test -s "$root/.app.lock"
+          kill -0 "$parent"
+          kill -KILL "$parent"
+          wait "$parent" || true
+          trap 'rm -rf "$root"' EXIT
+          python - "$root" <<'PYTEST'
+          from pathlib import Path
+          import sys
+          root = Path(sys.argv[1])
+          sys.path.insert(0, str((root / 'qml_proto').resolve()))
+          import qml_linux_updates as updates
+          updates.switch(root, '.', 'v1.4.60-smoke')
+          assert updates.state(root) == {'current': 'v1.4.60-smoke', 'previous': '.'}
+          updates.switch(root, 'v1.4.60-smoke', '.')
+          assert updates.state(root) == {'current': '.', 'previous': 'v1.4.60-smoke'}
           PYTEST

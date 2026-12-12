@@ -11,7 +11,9 @@ by the old manual region flow (icon template file + ROI) are migrated onto a sig
 their icon is found on the bar, so nothing the user configured is lost.
 """
 from functools import lru_cache
+from base64 import b64encode
 import hashlib
+from io import BytesIO
 import math
 import re
 import threading
@@ -74,9 +76,11 @@ def _get_rec_engine():
             try:
                 import logging
                 from rapidocr import RapidOCR, ModelType
+                tracker.configure_rapidocr_sessions()
                 engine = RapidOCR(params={
                     'Global.use_det': False, 'Global.use_cls': False, 'Global.log_level': 'error',
                     'Rec.model_type': ModelType.MEDIUM, 'Rec.model_path': str(model),
+                    'EngineConfig.onnxruntime.enable_cpu_mem_arena': False,
                     'EngineConfig.onnxruntime.intra_op_num_threads': 1,
                     'EngineConfig.onnxruntime.inter_op_num_threads': 1,
                 })
@@ -368,7 +372,9 @@ def locate_grid(frame):
         x1, y1 = min(fw, ox + lx * step + tw + margin), min(fh, oy + ly * step + th + margin)
         if x1 - x0 < tw or y1 - y0 < th:
             continue
-        response = cv2.matchTemplate(_dark_mask(frame, (x0, y0, x1, y1)), template, cv2.TM_CCORR)
+        response = cv2.matchTemplate(
+            dark[y0 - oy:y1 - oy, x0 - ox:x1 - ox] if x0 >= ox and y0 >= oy else _dark_mask(frame, (x0, y0, x1, y1)),
+            template, cv2.TM_CCORR)
         _, value, _, loc = cv2.minMaxLoc(response)
         if best is None or value > best[0]:
             best = (value, pitch, x0 + loc[0] + off, y0 + loc[1] + off, cw, ch)
@@ -626,6 +632,19 @@ class SlotConfirmation:
         return None
 
 
+def _quickslot_region_digest(frame):
+    """Downscaled digest of the bottom-right quickslot search zone to skip unchanged empty retries."""
+    import cv2
+    import numpy as np
+
+    fw, fh = frame.size
+    ox, oy = int(fw * 0.5), int(fh * 0.68)
+    gray = np.asarray(frame.crop((ox, oy, fw, fh)).convert('L'))
+    small = cv2.resize(gray, (max(8, gray.shape[1] // 2), max(8, gray.shape[0] // 2)),
+                       interpolation=cv2.INTER_AREA)
+    return hashlib.blake2b(small.tobytes(), digest_size=16).digest()
+
+
 class Reader:
     """Quickslot reader: auto-discovers counted cells (``scan``); legacy manual slots via ``read_slots``.
 
@@ -644,10 +663,11 @@ class Reader:
         # auto discovery state
         self._lock = threading.Lock()
         self._grid = None          # (frame_size, grid, score)
-        self._grid_failed = None   # (frame_size, monotonic time of the last failed search)
+        self._grid_failed = None   # (frame_size, monotonic time of last failed search, region digest)
         self._cell_cache = {}      # cell index -> (size, digest, value)
         self._cell_values = {}     # cell index -> last valid int reading
         self._identities = []      # discovery order: {'sig', 'number', 'value', 'cell'}
+        self.capture_previews = False
         self._next_number = 1
         self._last_scan = None
         self._bindings = []        # (legacy icon filename, sig) waiting for the controller to persist
@@ -675,6 +695,10 @@ class Reader:
         names = self._name_resolver(slots)
         return [{'sig': item['sig'], 'name': names(item), 'auto': not self._slot_for(item['sig'], slots),
                  'value': item['value']} for item in list(self._identities)]
+
+    def preview_icons(self, slots=()):
+        names = self._name_resolver(slots)
+        return {names(item): item['preview'] for item in self._identities if 'preview' in item}
 
     @staticmethod
     def _slot_for(sig, slots):
@@ -715,11 +739,18 @@ class Reader:
             self._grid = None
         failed = self._grid_failed
         now = time.monotonic()
-        if failed is not None and failed[0] == frame.size and now - failed[1] < GRID_RETRY_SECONDS:
-            return None
+        if failed is not None and failed[0] == frame.size:
+            if now - failed[1] < GRID_RETRY_SECONDS:
+                return None
+            digest = _quickslot_region_digest(frame)
+            if len(failed) >= 3 and digest == failed[2]:
+                self._grid_failed = (frame.size, now, digest)
+                return None
+        else:
+            digest = None
         grid = locate_grid(frame)
         if grid is None:
-            self._grid_failed = (frame.size, now)
+            self._grid_failed = (frame.size, now, digest if digest is not None else _quickslot_region_digest(frame))
             return None
         self._grid_failed = None
         self._grid = (frame.size, grid, grid[5])
@@ -767,8 +798,18 @@ class Reader:
                 counted.append((index, box, cell, value))
         self._migrate_legacy(frame, slots, counted)
         names = self._name_resolver(slots)
-        return [(names(self._identity_for(icon_signature(cell), index, value)), value)
-                for index, _, cell, value in counted]
+        readings = []
+        for index, _, cell, value in counted:
+            item = self._identity_for(icon_signature(cell), index, value)
+            if self.capture_previews and 'preview' not in item:
+                w, h = cell.size
+                art = cell.crop((round(w * .12), round(h * .21), round(w * .90), round(h * .68)))
+                art.thumbnail((36, 36))
+                with BytesIO() as buffer:
+                    art.save(buffer, format='PNG')
+                    item['preview'] = 'data:image/png;base64,' + b64encode(buffer.getvalue()).decode('ascii')
+            readings.append((names(item), value))
+        return readings
 
     def _migrate_legacy(self, frame, slots, counted):
         """Bind old manual slots (icon template, no signature) to the counted cell that shows that icon."""

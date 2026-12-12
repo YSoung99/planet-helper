@@ -70,7 +70,7 @@ def main():
     s = tracker.Session(170)
     for t in range(722):
         s.accept((t, 0.0), t, baseline_verified=True)
-    measure('12 minute chart', lambda: qt_controller.recent_minute_gains(s, 721))
+    measure('12 minute chart', lambda: qt_controller.recent_minute_gains(s) if hasattr(tracker, 'CHART_MINUTES') else qt_controller.recent_minute_gains(s, 721))
     measure('rate 180s', lambda: s.rate_estimate(721)['recent'])
     frame = Image.new('RGB', (400, 30), 'green')
     frame.putpixel((300, 15), (255, 255, 255))

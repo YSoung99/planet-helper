@@ -67,12 +67,16 @@ def run_offline_diagnostics(application, report_path):
         assert controller.toggle_button.text() == '측정 시작', report
         assert controller.repeat_button.text() == '연타 켜기', report
         report['ui']['control_bounds_valid'] = True
-        from mac_app import native_overlay
         import ctypes
         import objc
-        def native_level():
+        def check_level(label, expected):
+            # On the offscreen plugin winId() is a small integer, not an NSView.
+            if application.platformName() != 'cocoa':
+                report['display'][label] = None
+                return
             view=objc.objc_object(c_void_p=ctypes.c_void_p(int(window.winId())))
-            return int(view.window().level())
+            report['display'][label] = int(view.window().level())
+            assert report['display'][label] == expected, report
         original_session=controller.session
         original_helper=bridge.process.processId()
         report['display']={'compact_size':[window.width(),window.height()],
@@ -89,8 +93,7 @@ def run_offline_diagnostics(application, report_path):
         assert expected-2 <= report['display']['background_alpha'] <= expected+7, report
         assert window.windowOpacity()==1.0, report
         controller.toggle_pin(False);application.processEvents()
-        report['display']['unpinned_native_level']=native_level()
-        assert native_level()==0, report
+        check_level('unpinned_native_level', 0)
         controller.toggle_display();application.processEvents()
         report['display']['full_size']=[window.width(),window.height()]
         window.grab().save(str(report_path.with_name(report_path.stem+'-full.png')))
@@ -102,8 +105,7 @@ def run_offline_diagnostics(application, report_path):
         clean,_=tracker.load_settings(tracker.BASE/'settings.json')
         assert clean['compact'] is False and clean['always_on_top'] is False, report
         controller.toggle_display();controller.toggle_pin(True);application.processEvents()
-        report['display']['pinned_native_level']=native_level()
-        assert native_level()==3, report
+        check_level('pinned_native_level', 3)
         window.grab().save(str(report_path.with_suffix('.png')))
 
         with patch('requests.sessions.Session.request', side_effect=RuntimeError('Offline verification')):

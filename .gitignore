@@ -15,11 +15,13 @@
 !/사용방법.md
 !/경험치표_근거.md
 !/install-linux.sh
+!/install-linux-qml.sh
 !/mac_update_swap.sh
 !/tests/
 !/native/
 !/models/
 !/references/
+!/qml_proto/
 
 # Never commit inside allowed folders either
 __pycache__/

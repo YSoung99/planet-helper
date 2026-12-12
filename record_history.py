@@ -1241,9 +1241,19 @@ def show_session_detail(parent, row, *, base=None, on_meso_changed=None):
     dialog.exec()
 
 
+def sync_live_meso_marks(controller, session_id, marked):
+    session = getattr(controller, 'session', None)
+    if session is not None and session.session_id == session_id:
+        session.meso.marked = {
+            i for i in marked if isinstance(i, int) and 0 <= i < len(session.meso.large_changes)
+        }
+        if hasattr(controller, 'update_meso_display'):
+            controller.update_meso_display(controller._monotonic())
+
+
 def build_dialog(controller):
     from datetime import timedelta
-    from PySide6.QtCore import Qt, QTimer
+    from PySide6.QtCore import QSignalBlocker, Qt, QTimer
     from PySide6.QtGui import QColor
     from PySide6.QtWidgets import (QDialog, QVBoxLayout, QLabel, QTableWidget, QTableWidgetItem,
                                    QHeaderView, QAbstractItemView, QComboBox, QHBoxLayout,
@@ -1490,15 +1500,6 @@ def build_dialog(controller):
         populate_picker(character_picker.currentData())
         render_records()
 
-    def sync_live_meso_marks(session_id, marked):
-        session = getattr(controller, 'session', None)
-        if session is not None and session.session_id == session_id:
-            session.meso.marked = {
-                i for i in marked if isinstance(i, int) and 0 <= i < len(session.meso.large_changes)
-            }
-            if hasattr(controller, 'update_meso_display'):
-                controller.update_meso_display(controller._monotonic())
-
     def classify_saved_meso(row):
         balance = load_session_meso(row['session_id'])
         if balance is None or not balance.large_changes:
@@ -1511,14 +1512,14 @@ def build_dialog(controller):
         except (OSError, ValueError) as exc:
             tracker.log_error('저장된 메소 변동 분류', exc)
             return
-        sync_live_meso_marks(row['session_id'], updated.marked)
+        sync_live_meso_marks(controller, row['session_id'], updated.marked)
         reload_all_rows()
 
     def open_detail(row):
         def on_changed():
             refreshed = load_session_meso(row['session_id'])
             if refreshed is not None:
-                sync_live_meso_marks(row['session_id'], refreshed.marked)
+                sync_live_meso_marks(controller, row['session_id'], refreshed.marked)
             reload_all_rows()
         show_session_detail(dialog, row, on_meso_changed=on_changed)
 
@@ -1652,6 +1653,23 @@ def build_dialog(controller):
     character_picker.currentIndexChanged.connect(render_records)
     period_picker.currentIndexChanged.connect(render_records)
     search_input.textChanged.connect(render_records)
+
+    def apply_filters(query, period, character, session_id):
+        with QSignalBlocker(search_input), QSignalBlocker(period_picker), QSignalBlocker(character_picker):
+            search_input.setText(query)
+            period_picker.setCurrentIndex(max(0, period_picker.findData(period or None)))
+            character_picker.setCurrentIndex(max(0, character_picker.findData(character)))
+        render_records()
+        table.clearSelection()
+        tabs.setCurrentIndex(0)
+        for index, row in enumerate(rows):
+            if row['session_id'] == session_id:
+                table.setCurrentCell(index, 0)
+                table.selectRow(index)
+                table.scrollToItem(table.item(index, 0))
+                break
+
+    dialog.apply_history_filters = apply_filters
     session_name = controller.session.character_name or getattr(controller, 'current_character', None)
     if session_name in character_names:
         character_picker.setCurrentIndex(character_picker.findData(session_name))
