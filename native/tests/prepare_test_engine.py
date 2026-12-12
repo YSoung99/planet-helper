@@ -9,6 +9,11 @@ permissions = """Permissions(listen: CGPreflightListenEventAccess(),
                     post: CGPreflightPostEventAccess() || AXIsProcessTrusted())"""
 engine = engine.replace(permissions, 'Permissions(listen: testListen, post: testPost)')
 engine = engine.replace('NSWorkspace.shared.frontmostApplication?.bundleIdentifier == targetBundleID', 'testTarget')
+# Inject notifications through the real observers without depending on the
+# runner's foreground apps, screen lock or sleep transitions.
+for center in ('NSWorkspace.shared.notificationCenter', 'DistributedNotificationCenter.default()'):
+    assert engine.count(center) == 2
+    engine = engine.replace(center, 'testNotifications')
 for call in ('CGPreflightListenEventAccess()', 'CGPreflightPostEventAccess()', 'AXIsProcessTrusted()',
              'NSWorkspace.shared.frontmostApplication'):
     if call in engine:

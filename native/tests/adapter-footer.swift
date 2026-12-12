@@ -1,4 +1,5 @@
 setbuf(stdout, nil)
+let testNotifications = NotificationCenter()
 var testTarget = true
 var testLegacyRunning = false
 var testListen = true
@@ -14,6 +15,12 @@ func check(_ value: Bool, _ name: String) {
     print("PASS: \(name)")
 }
 func runFor(_ seconds: TimeInterval) { RunLoop.main.run(until: Date().addingTimeInterval(seconds)) }
+func waitForOutputs(_ count: Int) {
+    let deadline = ProcessInfo.processInfo.systemUptime + 1.0
+    while outputs.count < count && ProcessInfo.processInfo.systemUptime < deadline {
+        runFor(0.005)
+    }
+}
 func recordEvent(_ event: CGEvent) {
     precondition(event.flags.isEmpty)
     precondition(event.getIntegerValueField(.eventSourceUserData) == syntheticMarker)
@@ -41,7 +48,7 @@ extension KeyRepeater {
         if synthetic { event.setIntegerValueField(.eventSourceUserData, value: syntheticMarker) }
         return handle(type: type, event: event)
     }
-    func testFocus() { interrupt(); showStatus() }
+    func testFocus() { testNotifications.post(name: NSWorkspace.didActivateApplicationNotification, object: nil) }
     func testSend(_ key: CGKeyCode) -> Bool { sendOnePress(for: key, token: states[key]!.generation) }
     func memoryPress(_ key: CGKeyCode) {
         if states[key]?.held != true {
@@ -93,10 +100,10 @@ check(outputs.count == 1 && outputs[0].down, "first synthetic down is immediate"
 check(repeater.testEvent(.keyDown, autorepeat: true) && outputs.count == 1, "physical autorepeat is suppressed without an extra down")
 check(!repeater.testEvent(.keyUp, synthetic: true) && repeater.testActive(0), "synthetic keyUp passes without stopping physical hold")
 check(!repeater.testEvent(.keyDown, key: 123, flags: .maskSecondaryFn), "arrow key passes through")
-runFor(0.075)
+waitForOutputs(2)
 check(outputs.count == 2 && !outputs[1].down, "pulse releases independently before the next press")
 check(outputs[1].time - outputs[0].time >= 0.035, "default down duration is at least 35ms")
-runFor(0.24)
+waitForOutputs(4)
 check(outputs.count >= 4, "first repeated pulse arrives after the initial delay")
 check(outputs[2].time - outputs[0].time >= 0.225, "230ms initial delay is preserved")
 check(outputs[2].time - outputs[1].time >= 0.18, "initial released interval exists")
@@ -170,7 +177,7 @@ check(!repeater.isRunning && !repeater.testPending, "event tap timeout fails clo
 for name in [NSWorkspace.willSleepNotification, NSWorkspace.screensDidSleepNotification, NSWorkspace.sessionDidResignActiveNotification] {
     arm()
     _ = repeater.testEvent(.keyDown)
-    NSWorkspace.shared.notificationCenter.post(name: name, object: nil)
+    testNotifications.post(name: name, object: nil)
     runFor(0.01)
     check(!repeater.isRunning && !repeater.testPending, "\(name.rawValue) releases and stops")
 }
@@ -183,7 +190,7 @@ _ = repeater.testEvent(.keyDown)
 let before = outputs.count
 _ = repeater.testEvent(.keyUp)
 _ = repeater.testEvent(.keyDown)
-runFor(0.075)
+waitForOutputs(before + 3)
 check(outputs.count == before + 3 && !outputs.last!.down, "canceled release cannot disturb a new key generation")
 repeater.stop()
 arm()
@@ -198,9 +205,9 @@ check(!repeater.testEvent(.keyDown, key: 0) && outputs.count == switchCount,
       "physical A passes untouched in Z mode")
 check(repeater.testEvent(.keyDown, key: 6) && outputs.last!.key == 0 && outputs.last!.down,
       "Z mode creates A down")
-runFor(0.075)
+waitForOutputs(switchCount + 2)
 check(outputs.last!.key == 0 && !outputs.last!.down, "Z mode creates timed A up")
-runFor(0.25)
+waitForOutputs(switchCount + 3)
 check(outputs.count > switchCount + 2 && outputs.dropFirst(switchCount).allSatisfy { $0.key == 0 },
       "holding Z repeats A only")
 check(repeater.testEvent(.keyDown, key: 6, autorepeat: true), "Z hardware repeat stays suppressed")
