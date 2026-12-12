@@ -1,16 +1,12 @@
 import json
 import os
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
-import tempfile
 import unittest
-from pathlib import Path
 from unittest.mock import patch
-
-from PySide6.QtWidgets import QApplication
 
 import goals
 import tracker
-from mac_app import Controller
+from tests.controller_case import ControllerCase
 
 
 class GoalMathTests(unittest.TestCase):
@@ -77,25 +73,7 @@ class GoalMathTests(unittest.TestCase):
         self.assertEqual(len(a.update('s', True, 0, 90 * 60, True)), 1)
 
 
-class GoalControllerTests(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        cls.app = QApplication.instance() or QApplication([])
-
-    def setUp(self):
-        self.temp = tempfile.TemporaryDirectory()
-        self.base = patch.object(tracker, 'BASE', Path(self.temp.name))
-        self.base.start()
-        self.c = Controller(self.app, start_worker=False, restore=False)
-        self.c.timer.stop()
-
-    def tearDown(self):
-        self.c.key_repeat.shutdown()
-        self.c.start_captures.close()
-        self.c.window.deleteLater()
-        self.app.processEvents()
-        self.base.stop()
-        self.temp.cleanup()
+class GoalControllerTests(ControllerCase):
 
     def test_chip_and_single_notification(self):
         c = self.c

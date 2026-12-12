@@ -75,9 +75,13 @@ def top(reply, name, allowed):
     """(value, probability) of JEV's most likely answer if it is one of ``allowed``, else (None, 0)."""
     try:
         answer = next(a for a in reply['answers'] if a.get('name') == name)
-        first = max(answer['probabilities'], key=lambda entry: entry['probability'])
-        value, probability = str(first.get('value')), float(first['probability'])
-    except (KeyError, TypeError, ValueError, StopIteration):
+        entries = answer['probabilities']
+        if not isinstance(entries, list) or not all(
+                type(e['probability']) in (int, float) and 0 <= e['probability'] <= 1 for e in entries):
+            return None, 0.0
+        first = max(entries, key=lambda entry: entry['probability'])
+        value, probability = str(first['value']), float(first['probability'])
+    except (KeyError, TypeError, ValueError, AttributeError, StopIteration):
         return None, 0.0
     return (value, probability) if value in allowed else (None, 0.0)
 

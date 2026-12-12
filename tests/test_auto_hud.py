@@ -1,16 +1,14 @@
 import os
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
-import tempfile
 import unittest
 from dataclasses import replace
 from pathlib import Path
 from unittest.mock import Mock, patch
 
 from PIL import Image
-from PySide6.QtWidgets import QApplication
 import tracker
+from tests.controller_case import ControllerCase
 from auto_hud import AutomaticCapture, Confirmation, Hud, HudLevelChanged, HudLocator, HudNotFound
-from mac_app import Controller
 
 
 def hud(**changes):
@@ -345,18 +343,7 @@ class CaptureTests(unittest.TestCase):
         self.assertIsNone(self.capture.hud)
 
 
-class ControllerTests(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls): cls.app = QApplication.instance() or QApplication([])
-    def setUp(self):
-        self.temp = tempfile.TemporaryDirectory()
-        self.base = patch.object(tracker, 'BASE', Path(self.temp.name)); self.base.start()
-        self.c = Controller(self.app, start_worker=False, restore=False)
-        self.c.timer.stop()
-    def tearDown(self):
-        self.c.key_repeat.shutdown(); self.c.start_captures.close()
-        self.c.window.hide(); self.c.window.deleteLater(); self.app.processEvents()
-        self.base.stop(); self.temp.cleanup()
+class ControllerTests(ControllerCase):
 
     def test_start_uses_automatic_discovery_without_opening_selection(self):
         with patch.object(self.c, 'check_permission', return_value=True), patch.object(self.c, 'select') as select:

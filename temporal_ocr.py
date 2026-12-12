@@ -9,20 +9,20 @@ import shutil
 import tempfile
 import time
 from pathlib import Path
-import numpy as np
 
 
 def usable_image(image):
     if image.width < 40 or image.height < 8:
         return False
     rgb = image if image.mode == 'RGB' else image.convert('RGB')
-    pixels = np.asarray(rgb)
     # Measure spatial contrast within each channel, not differences between RGB.
-    return int(np.ptp(pixels, axis=(0, 1)).max()) >= 20
+    return any(high - low >= 20 for low, high in rgb.getextrema())
 
 
 def consistent_value(value, total, level=None):
     exp, pct = value
+    if not (0 <= exp < 10**12 and 0 <= pct <= 100):
+        return False
     tolerance = .02000001 if level is not None else .04000001
     return total is None or (exp < total and abs(exp/total*100-pct) <= tolerance)
 

@@ -17,6 +17,7 @@ import sys
 import traceback
 from datetime import datetime
 from collections import deque, Counter
+from operator import itemgetter
 from pathlib import Path
 
 import map_segments
@@ -27,10 +28,16 @@ RESOURCES = Path(getattr(sys, '_MEIPASS', Path(__file__).resolve().parent))
 BASE = Path(os.environ.get('PLANET_EXP_DATA_DIR') or (
     Path.home()/'Library'/'Application Support'/'Maple Planet Helper Auto Trial'
     if sys.platform == 'darwin' else Path(__file__).resolve().parent))
-APP_VERSION = '1.4.59'
+APP_VERSION = '1.4.60'
 MAX_BOUNDARY_GAP = 10.0
 BURNING_MAX_LEVEL = 120  # Planet Up & Up grants one bonus level, capped at 120.
-HUNT_WINDOW_KEEP = 420.0  # hunting seconds of gain points kept for the 1·6 minute windows
+CHART_MINUTES = 12
+HUNT_WINDOW_KEEP = 60 * CHART_MINUTES
+_stamp = itemgetter(0)
+LEDGER_HEADER = ['관측 시각', '현재 경험치', '퍼센트', '사냥 초', '총 획득 경험치', '상태']
+# Smaller than the 1 ms ledger resolution, larger than cancellation error
+# when subtracting two monotonic timestamps on a long-running machine.
+TIME_EPS = 1e-7
 ERROR_LOG_MAX_BYTES = 64_000
 ERROR_LOG_KEEP_BYTES = 48_000
 ERROR_LOG_MAX_FRAMES = 8
@@ -175,14 +182,14 @@ def load_settings(path):
             clean['region'] = {key: region[key] for key in keys}
         else:
             invalid.append('region')
-    if payload.get('window_region') is not None:
-        from window_capture import valid_roi
-        window_region = payload['window_region']
-        aspect = window_region.get('reference_aspect') if isinstance(window_region,dict) else None
-        if valid_roi(window_region) and type(aspect) in (int,float) and math.isfinite(aspect) and aspect > 0:
-            clean['window_region'] = {key:window_region[key] for key in ('left','top','width','height','reference_aspect')}
-        else:
-            invalid.append('window_region')
+    from window_capture import saved_roi
+    for field in ('window_region', 'meso_region'):
+        if payload.get(field) is not None:
+            roi = saved_roi(payload[field])
+            if roi is None:
+                invalid.append(field)
+            else:
+                clean[field] = roi
     position = payload.get('position')
     if position is not None:
         if isinstance(position, list) and len(position) == 2 and all(type(v) is int for v in position):
@@ -226,14 +233,6 @@ def load_settings(path):
             clean['meso_trade_threshold'] = value
         else:
             invalid.append('meso_trade_threshold')
-    if payload.get('meso_region') is not None:
-        from window_capture import valid_roi
-        meso_region = payload['meso_region']
-        aspect = meso_region.get('reference_aspect') if isinstance(meso_region, dict) else None
-        if valid_roi(meso_region) and type(aspect) in (int, float) and math.isfinite(aspect) and aspect > 0:
-            clean['meso_region'] = {key: meso_region[key] for key in ('left', 'top', 'width', 'height', 'reference_aspect')}
-        else:
-            invalid.append('meso_region')
     if 'potion_slots' in payload:
         raw_slots = payload['potion_slots']
         if isinstance(raw_slots, list):
@@ -254,7 +253,7 @@ def load_settings(path):
             invalid.append('break_minutes')
     if 'window_opacity' in payload:
         value = payload['window_opacity']
-        if type(value) in (int, float) and math.isfinite(value) and .2 <= value <= 1.0:
+        if type(value) in (int, float) and .2 <= value <= 1.0:
             clean['window_opacity'] = float(value)
         else:
             invalid.append('window_opacity')
@@ -316,7 +315,10 @@ def _digit_reading(text, total):
     match=re.fullmatch(r'\s*(?:EXP[.:]?\s*)?((?:\d{1,3}(?:,\d{3})+)|\d{1,12})(?:\s+[\[({|]?|[\[({|])'
                        r'(\d{1,3}[.,]\d{2})\s*[%％xX×kK]?\s*[\])}]{0,3}\s*',text,re.IGNORECASE)
     if not match or not total:return None
-    exp=int(match[1].replace(',',''))
+    digits = match[1].replace(',', '')
+    if len(digits) > 12:
+        return None
+    exp = int(digits)
     pct=match[2].replace(',','.')
     if len(pct)==6:candidates=[pct[1:]] if pct[0]=='1' else []
     else:candidates=[pct,pct[1:]] if pct[0]=='1' and len(pct)==5 else [pct]
@@ -578,7 +580,7 @@ class LineReader:
         import numpy as np
         from PIL import Image, ImageOps
         key = (image.mode, image.size, image.tobytes(), level)
-        if not force and allow_fast and key == self.key and self.result is not None and observed_at-self.cached_at < 5:
+        if not force and allow_fast and key == self.key and self.result is not None and 0 <= observed_at-self.cached_at < 5:
             self.last_readings = list(self.cached_readings)
             self.last_medium_only = False
             return (*self.result, True)
@@ -802,9 +804,9 @@ class Session:
 
     def accept(self, value, now, corroborated=False, baseline_verified=False):
         now = round(now, 3)  # Match the precision of the saved observation ledger.
-        if self.blocked:
+        if self.blocked or self.ended is not None:
             return self.stop_reason
-        if self.last_observed is not None and now <= self.last_observed:
+        if not math.isfinite(now) or (self.last_observed is not None and now <= self.last_observed):
             return '이전 관측 무시'
         previous_observed = self.last_observed
         self.last_observed = now
@@ -913,13 +915,10 @@ class Session:
             self.hunt_points.append((0.0, exp-self.first[0]))
         elif self.samples:
             previous_stamp, previous_exp = self.samples[-1]
-            span = round(stamp-previous_stamp, 3)
-            if span > MAX_BOUNDARY_GAP or boundary:
+            span = stamp-previous_stamp
+            if boundary or (span > MAX_BOUNDARY_GAP and round(span, 3) > MAX_BOUNDARY_GAP):
                 self.last_gap = (previous_stamp, stamp)
-                if exp > previous_exp:
-                    self.last_gain_at = stamp
-                    self._add_hunt_point(stamp, exp)
-            elif exp > previous_exp:
+            if exp > previous_exp:
                 self.last_gain_at = stamp
                 self._add_hunt_point(stamp, exp)
 
@@ -929,6 +928,11 @@ class Session:
         while len(self.hunt_points) > 2 and self.hunt_points[1][0] < hunted-HUNT_WINDOW_KEEP:
             self.hunt_points.pop(0)
 
+    def hunt_gained_at(self, moment):
+        """Cumulative gain at an elapsed time, using the first gain as the origin."""
+        i = bisect.bisect_right(self.hunt_points, moment+TIME_EPS, key=_stamp)
+        return self.hunt_points[max(0, i-1)][1]
+
     def hunt_gain(self, seconds, now):
         """EXP gained over the last `seconds` of elapsed hunting time.
 
@@ -936,11 +940,8 @@ class Session:
         if self.started is None or not self.hunt_points:
             return None
         hunted = self.elapsed(now)
-        times = [point[0] for point in self.hunt_points]
-        def gained_at(moment):
-            return self.hunt_points[max(0, bisect.bisect_right(times, moment)-1)][1]
         start = max(0.0, hunted-seconds)
-        return max(0, gained_at(hunted)-gained_at(start)), hunted-start
+        return max(0, self.hunt_gained_at(hunted)-self.hunt_gained_at(start)), hunted-start
 
     def gap_seconds(self, now):
         return 0.0
@@ -965,7 +966,7 @@ class Session:
         minute totals) stay unchanged and new raw readings continue seamlessly.
         """
         old = self.level
-        if self.first is None or self.blocked or old is None or new_level is None or new_level <= old:
+        if self.first is None or self.blocked or self.ended is not None or old is None or new_level is None or new_level <= old:
             return False
         max_jump = 3 if (burning and old < BURNING_MAX_LEVEL) else (2 if old < 100 else 1)
         if new_level - old > max_jump:
@@ -992,27 +993,24 @@ class Session:
 
     def _boundary_exp(self, stamp):
         if stamp <= self.started: return float(self.first[0]), 0.0
-        n = len(self.samples)
-        if n < 2:
+        value, gap = self._interpolate(stamp)
+        return value, round(gap, 3) if gap is not None else None
+
+    def _interpolate(self, stamp):
+        points = self.samples
+        if len(points) < 2:
             return None, None
-        # Binary search on monotonic sample timestamps (O(log N) instead of O(N) list copy).
-        lo, hi = 0, n - 1
-        if stamp < self.samples[0][0] or stamp > self.samples[hi][0]:
+        i = bisect.bisect_left(points, stamp-TIME_EPS, key=_stamp)
+        if i == len(points):
             return None, None
-        while lo + 1 < hi:
-            mid = (lo + hi) // 2
-            if self.samples[mid][0] <= stamp:
-                lo = mid
-            else:
-                hi = mid
-        left_t, left_exp = self.samples[lo]
-        right_t, right_exp = self.samples[hi]
-        if left_t <= stamp <= right_t:
-            if stamp == left_t: return float(left_exp), 0.0
-            if stamp == right_t: return float(right_exp), 0.0
-            ratio = (stamp-left_t)/(right_t-left_t)
-            return left_exp+(right_exp-left_exp)*ratio, round(right_t-left_t, 3)
-        return None, None
+        right, value = points[i]
+        if abs(stamp-right) <= TIME_EPS:
+            return float(value), 0.0
+        if i == 0:
+            return None, None
+        left, previous = points[i-1]
+        ratio = (stamp-left)/(right-left)
+        return previous+(value-previous)*ratio, right-left
 
     def establish_rate_anchor(self, stamp, exp, boundary=False):
         if self.rate_anchor is not None:
@@ -1029,11 +1027,14 @@ class Session:
     def rate_estimate(self, now, window=180):
         from rates import estimate
         return estimate(self.samples, self.rate_anchor, now, self.ended, window,
-                        idle=0.0, gap_seconds=0.0, gap_gain=0, last_gap=None)
+                        continuous_since=self.last_gap[1] if self.last_gap else self.started)
 
     def _advance_minute_snapshots(self):
         if self.started is None: return
-        completed = max(0, round((self.samples[-1][0]-self.started)*1000)//60000)
+        elapsed = self.samples[-1][0]-self.started
+        if elapsed < (len(self.minute_snapshots)+1)*60 - .0005:
+            return
+        completed = round(elapsed*1000)//60000
         while len(self.minute_snapshots) < completed:
             index = len(self.minute_snapshots)+1
             exp, gap = self._boundary_exp(self.started+index*60)
@@ -1063,66 +1064,54 @@ class Session:
 
     def elapsed(self, now):
         if self.started is None: return 0
-        return max(0, (self.ended if self.ended is not None else now) - self.started)
+        seconds = (self.ended if self.ended is not None else now) - self.started
+        whole = round(seconds)
+        return max(0, float(whole) if abs(seconds-whole) <= TIME_EPS else seconds)
 
     def trim_after(self, cutoff):
         """Drop trailing flat observations after `cutoff` (used on AFK auto-end)."""
         if self.started is None or self.last is None or cutoff is None or cutoff < self.started:
             return
         max_elapsed = round(cutoff - self.started, 3)
-        final_gained = self.last[0] - self.first[0]
+        final_gained = self.gained
         while (len(self.rows) > 1
                and self.rows[-1][5] in ('hunting', 'hunting_resume')
                and self.rows[-1][3] > max_elapsed
                and self.rows[-1][4] == final_gained):
             self.rows.pop()
             self.ledger_dirty = True
-        rebuilt_samples = deque()
-        for row in self.rows:
-            if row[5] not in ('hunting', 'hunting_resume') or row[3] > max_elapsed:
+        # Rebuild the two windows and last interruption in a single pass.
+        # Keep one predecessor for the left boundary of each window.
+        samples, gains = deque(), deque()
+        gap = None
+        for _, _, _, elapsed, gained, phase in self.rows:
+            if phase not in ('hunting', 'hunting_resume') or elapsed > max_elapsed:
                 continue
-            rebuilt_samples.append((self.started + row[3], self.first[0] + row[4]))
-        if rebuilt_samples:
-            if (self.rate_anchor is not None and self.rate_anchor[0] <= cutoff
-                    and self.rate_anchor[0] < rebuilt_samples[0][0]):
-                rebuilt_samples.appendleft(self.rate_anchor)
-            while len(rebuilt_samples) > 1 and rebuilt_samples[1][0] < cutoff - 360:
-                rebuilt_samples.popleft()
-            self.samples = rebuilt_samples
+            stamp = self.started + elapsed
+            if samples and (phase == 'hunting_resume' or round(stamp-samples[-1][0], 3) > MAX_BOUNDARY_GAP):
+                gap = (samples[-1][0], stamp)
+            samples.append((stamp, self.first[0]+gained))
+            while len(samples) > 1 and samples[1][0] < cutoff-360:
+                samples.popleft()
+            if not gains or gained > gains[-1][1]:
+                gains.append((max(0.0, elapsed) if gains else 0.0, gained))
+                while len(gains) > 2 and gains[1][0] < max_elapsed-HUNT_WINDOW_KEEP:
+                    gains.popleft()
+        if samples:
+            if (self.rate_anchor is not None and self.rate_anchor[0] < samples[0][0]
+                    and cutoff-360 <= samples[0][0] <= cutoff):
+                samples.appendleft(self.rate_anchor)
+            self.samples = samples
+            self.hunt_points = list(gains)
         else:
             while len(self.samples) > 1 and self.samples[-1][0] > cutoff and self.samples[-1][1] == self.last[0]:
                 self.samples.pop()
             if self.samples and self.samples[-1][0] > cutoff and self.samples[-1][1] == self.last[0]:
                 self.samples[-1] = (cutoff, self.samples[-1][1])
-        rebuilt_hunt_points = []
-        prev_hp_gained = None
-        for row in self.rows:
-            if row[5] not in ('hunting', 'hunting_resume') or row[3] > max_elapsed:
-                continue
-            if not rebuilt_hunt_points:
-                rebuilt_hunt_points.append((0.0, row[4]))
-                prev_hp_gained = row[4]
-            elif row[4] > prev_hp_gained:
-                rebuilt_hunt_points.append((max(0.0, row[3]), row[4]))
-                while len(rebuilt_hunt_points) > 2 and rebuilt_hunt_points[1][0] < max_elapsed - HUNT_WINDOW_KEEP:
-                    rebuilt_hunt_points.pop(0)
-                prev_hp_gained = row[4]
-        if rebuilt_hunt_points:
-            self.hunt_points = rebuilt_hunt_points
-        else:
             while len(self.hunt_points) > 1 and self.hunt_points[-1][0] > max_elapsed and self.hunt_points[-1][1] == final_gained:
                 self.hunt_points.pop()
-        if self.last_gap is not None and self.last_gap[1] > cutoff:
-            rebuilt_gap = None
-            prev_hunt_stamp = None
-            for row in self.rows:
-                if row[5] not in ('hunting', 'hunting_resume') or row[3] > max_elapsed:
-                    continue
-                cur_stamp = self.started + row[3]
-                if prev_hunt_stamp is not None and (round(cur_stamp - prev_hunt_stamp, 3) > MAX_BOUNDARY_GAP or row[5] == 'hunting_resume'):
-                    rebuilt_gap = (prev_hunt_stamp, cur_stamp)
-                prev_hunt_stamp = cur_stamp
-            self.last_gap = rebuilt_gap
+        if self.last_gap and self.last_gap[1] > cutoff:
+            self.last_gap = gap
         while self.minute_snapshots and self.minute_snapshots[-1]['index'] * 60 > max_elapsed:
             self.minute_snapshots.pop()
         self.valid_minute = {'one': None, 'six': None}
@@ -1171,52 +1160,70 @@ class Session:
         """
         if self.ended is not None: now = self.ended
         if not self.samples: return 0.0
-        points = list(self.samples)
-        if now - points[-1][0] > 6.0: return None
-        cutoff = now - seconds
-        if cutoff <= points[0][0]:
-            baseline = points[0][1]
+        end, current = self.samples[-1]
+        if now-end > 6.0:
+            return None
+        cutoff = now-seconds
+        if cutoff <= self.samples[0][0]:
+            baseline = self.samples[0][1]
+        elif cutoff >= end:
+            return 0.0
         else:
-            baseline = points[-1][1]
-            for (left_t, left_exp), (right_t, right_exp) in zip(points, points[1:]):
-                if left_t <= cutoff <= right_t:
-                    if cutoff == left_t:
-                        baseline = left_exp
-                    elif cutoff == right_t:
-                        baseline = right_exp
-                    elif right_t - left_t > 10.0:
-                        return None
-                    else:
-                        weight = (cutoff - left_t) / (right_t - left_t)
-                        baseline = left_exp + (right_exp - left_exp) * weight
-                    break
-        return max(0.0, points[-1][1] - baseline)
+            baseline, gap = self._interpolate(cutoff)
+            if gap > MAX_BOUNDARY_GAP:
+                return None
+        return max(0.0, current-baseline)
+
+    @property
+    def gained(self):
+        return self.last[0] - self.first[0] if self.first is not None else 0
 
     def stats(self, now):
         if self.first is None:
             return 0, 0, 0, None
-        gained = self.last[0] - self.first[0]
         rate = self.rate_estimate(now)
         hourly = (rate['cumulative'] or 0)*60
         recent = (rate['recent'] or 0)*60
         eta = (self.total-self.last[0]) / hourly * 3600 if hourly > 0 and self.total else None
-        return gained, hourly, recent, eta
+        return self.gained, hourly, recent, eta
+
+def _read_ledger(path):
+    """Parse once into Session.rows, preserving column order independence."""
+    with path.open(encoding='utf-8-sig', newline='') as stream:
+        rows = []
+        try:
+            reader = csv.reader(stream)
+            header = next(reader, None)
+            if not header:
+                return []
+            columns = itemgetter(*(header.index(name) for name in LEDGER_HEADER))
+            for fields in reader:
+                if not fields:
+                    continue
+                wall, raw, pct, elapsed, gained, phase = columns(fields)
+                elapsed, pct = float(elapsed), float(pct)
+                if not math.isfinite(elapsed) or elapsed < 0 or not math.isfinite(pct):
+                    raise ValueError('Invalid recorded time or percentage')
+                rows.append((wall, int(raw), pct, elapsed, int(gained), sys.intern(phase)))
+        except (IndexError, csv.Error) as exc:
+            raise ValueError('Incomplete observation ledger') from exc
+    return rows
+
 
 def load_saved_session(path, level, now):
     """Restore accepted observations as a frozen record; never re-run OCR or filters."""
     path = Path(path)
-    with path.open(encoding='utf-8-sig',newline='') as stream:
-        rows = list(csv.DictReader(stream))
+    rows = _read_ledger(path)
     if not rows: return None
-    last_elapsed = float(rows[-1]['사냥 초'])
+    last_elapsed = rows[-1][3]
     final_elapsed = last_elapsed
     state = {}
     try:
         candidate = json.loads(path.with_suffix('.json').read_text(encoding='utf-8'))
         if isinstance(candidate, dict) and candidate.get('version', 0) >= 4:
-            baseline_ok = candidate.get('baseline') == [int(rows[0]['현재 경험치']), float(rows[0]['퍼센트'])]
+            baseline_ok = candidate.get('baseline') == list(rows[0][1:3])
             exact = (baseline_ok and candidate.get('samples') == len(rows)
-                     and candidate.get('last') == [int(rows[-1]['현재 경험치']), float(rows[-1]['퍼센트'])])
+                     and candidate.get('last') == list(rows[-1][1:3]))
             if exact:
                 saved_elapsed = float(candidate['elapsed_seconds'])
                 if math.isfinite(saved_elapsed) and saved_elapsed + 1e-3 >= last_elapsed:
@@ -1234,7 +1241,8 @@ def load_saved_session(path, level, now):
     except (OSError, ValueError, TypeError, KeyError, AttributeError):
         pass
     session = Session(level=level)
-    last_wall = datetime.fromisoformat(rows[-1]['관측 시각']).timestamp()
+    session.rows = rows
+    last_wall = datetime.fromisoformat(rows[-1][0]).timestamp()
     session.session_id = path.stem
     buffs = state.get('exp_buff_intervals_seconds')
     if isinstance(buffs, dict):
@@ -1248,12 +1256,11 @@ def load_saved_session(path, level, now):
         session.character_name = nickname
     last_observed_at = now-(final_elapsed-last_elapsed)
     hunting_phases = ('hunting', 'hunting_resume')
-    hunting_rows = [row for row in rows if row.get('상태') in hunting_phases]
-    if hunting_rows:
+    first_hunt = next((row for row in rows if row[5] in hunting_phases), None)
+    if first_hunt:
         session.started = now-final_elapsed
-        session.first_gain = int(hunting_rows[0]['총 획득 경험치'])
-        first_hunt_wall = datetime.fromisoformat(hunting_rows[0]['관측 시각']).timestamp()
-        start_wall = first_hunt_wall-float(hunting_rows[0]['사냥 초'])
+        session.first_gain = first_hunt[4]
+        start_wall = datetime.fromisoformat(first_hunt[0]).timestamp()-first_hunt[3]
     # Parse saved level-ups first so if shutdown/crash happened right after level_up()
     # before a post-level-up CSV row was written, we still shift history onto the final level's scale.
     saved_level_ups = []
@@ -1261,20 +1268,19 @@ def load_saved_session(path, level, now):
         saved_level_ups = [tuple(step) for step in state['level_ups']
                            if isinstance(step, list) and len(step) == 3
                            and all(type(value) is int for value in step)]
-    first_raw = int(rows[0]['현재 경험치'])
-    csv_offset = int(rows[-1]['현재 경험치'])-first_raw-int(rows[-1]['총 획득 경험치'])
+    first_raw = rows[0][1]
+    csv_offset = rows[-1][1]-first_raw-rows[-1][4]
     expected_shift = sum(step[2] for step in saved_level_ups)
     unrecorded_level_up = bool(saved_level_ups) and -expected_shift < csv_offset
     offset = -expected_shift if unrecorded_level_up else csv_offset
-    for row in rows:
-        exp,pct = first_raw+int(row['총 획득 경험치'])+offset,float(row['퍼센트'])
-        elapsed = float(row['사냥 초'])
-        hunting = row.get('상태') in hunting_phases
-        boundary = row.get('상태') == 'hunting_resume'
+    for wall, _, pct, elapsed, gained, phase in rows:
+        exp = first_raw+gained+offset
+        hunting = phase in hunting_phases
+        boundary = phase == 'hunting_resume'
         if session.started is not None:
-            stamp = session.started+elapsed if hunting else min(session.started-.001, session.started+(datetime.fromisoformat(row['관측 시각']).timestamp()-start_wall))
+            stamp = session.started+elapsed if hunting else min(session.started-.001, session.started+(datetime.fromisoformat(wall).timestamp()-start_wall))
         else:
-            stamp = last_observed_at+(datetime.fromisoformat(row['관측 시각']).timestamp()-last_wall)
+            stamp = last_observed_at+(datetime.fromisoformat(wall).timestamp()-last_wall)
         if session.first is None: session.first = (exp,pct)
         if hunting and session.rate_anchor is None:
             saved_anchor = state.get('rate_anchor')
@@ -1298,7 +1304,6 @@ def load_saved_session(path, level, now):
             session._advance_minute_snapshots()
         while len(session.samples)>1 and session.samples[1][0]<stamp-360:
             session.samples.popleft()
-        session.rows.append((row['관측 시각'],int(row['현재 경험치']),pct,elapsed,int(row['총 획득 경험치']),row.get('상태','hunting')))
     if unrecorded_level_up and session.last is not None:
         session.last = (session.last[0], 0.0)
     if session.total is None and session.last[1]>0:
@@ -1418,7 +1423,7 @@ class MeasurementCore:
             snapshot = (
                 list(session.rows), deque(session.samples), list(session.hunt_points),
                 list(session.minute_snapshots), dict(session.valid_minute),
-                session.last_observed, session.ledger_dirty,
+                session.last_observed, session.ledger_dirty, session.last_gap,
                 {k: [list(sp) for sp in v] for k, v in session.exp_buff_intervals.items()},
                 session.exp_buffs_dirty,
             )
@@ -1434,7 +1439,7 @@ class MeasurementCore:
             if snapshot is not None:
                 session = self.session
                 (session.rows, session.samples, session.hunt_points, session.minute_snapshots,
-                 session.valid_minute, session.last_observed, session.ledger_dirty,
+                 session.valid_minute, session.last_observed, session.ledger_dirty, session.last_gap,
                  session.exp_buff_intervals, session.exp_buffs_dirty) = snapshot
             log_error('최종 기록 저장', exc)
             self.save_warning = '최종 저장 실패 · CSV로 별도 보관'
@@ -1779,7 +1784,6 @@ class MeasurementCore:
         folder = BASE/'records'
         folder.mkdir(exist_ok=True)
         path = folder/(self.session.session_id+'.csv')
-        header = ['관측 시각','현재 경험치','퍼센트','사냥 초','총 획득 경험치','상태']
         temporary = path.with_suffix('.csv.tmp')
         with records_backup.RECORDS_IO_LOCK:
             first_write = self.session.persisted_rows == 0
@@ -1787,15 +1791,19 @@ class MeasurementCore:
                 if self.session.ledger_dirty:
                     with temporary.open('w', newline='', encoding='utf-8-sig') as stream:
                         writer = csv.writer(stream)
-                        writer.writerow(header)
+                        writer.writerow(LEDGER_HEADER)
                         writer.writerows(self.session.rows)
                     temporary.replace(path)
-                elif self.session.persisted_rows < len(self.session.rows):
-                    fresh = not path.exists()
+                elif self.session.rows:
                     with path.open('a', newline='', encoding='utf-8-sig') as stream:
                         writer = csv.writer(stream)
-                        if fresh: writer.writerow(header)
-                        writer.writerows(self.session.rows[self.session.persisted_rows:])
+                        if stream.tell() == 0:
+                            # The file may have disappeared since the previous flush.
+                            writer.writerow(LEDGER_HEADER)
+                            writer.writerows(self.session.rows)
+                            first_write = True
+                        else:
+                            writer.writerows(self.session.rows[self.session.persisted_rows:])
                 self.session.persisted_rows = len(self.session.rows)
                 self.session.ledger_dirty = False
             except OSError:
@@ -1825,7 +1833,7 @@ class MeasurementCore:
         summary = {'version':5, 'app_version':APP_VERSION, 'timing':'first_increase',
                    'baseline': [rows[0][1], rows[0][2]] if rows else self.session.first,
                    'last': [rows[-1][1], rows[-1][2]] if rows else self.session.last,
-                   'gained': self.session.last[0]-self.session.first[0],
+                   'gained': self.session.gained,
                    'level_ups': [list(step) for step in self.session.level_ups],
                    'elapsed_seconds': self.session.elapsed(now),
                    'active_seconds': self.session.active_elapsed(now),
@@ -1839,12 +1847,11 @@ class MeasurementCore:
                    'minute_snapshot':self.session.minute_result()}
         if self.session.exp_buff_intervals:
             summary['exp_buff_intervals_seconds'] = self.session.exp_buff_intervals
-        if self.session.meso.as_dict():
-            summary['meso'] = self.session.meso.as_dict()
-        if self.session.potions.as_dict():
-            summary['potions'] = self.session.potions.as_dict()
+        for name in ('meso', 'potions'):
+            if data := getattr(self.session, name).as_dict():
+                summary[name] = data
         segments = self.session.map_segments.as_summary(
-            self.session.elapsed(now), self.session.last[0]-self.session.first[0], self.session.meso.observed_delta())
+            self.session.elapsed(now), self.session.gained, self.session.meso.observed_delta())
         if segments:
             summary['map_segments'] = segments
         if self.session.character_name:

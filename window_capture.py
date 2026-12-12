@@ -1,6 +1,7 @@
 """Public ScreenCaptureKit snapshots of one app window, independent of occlusion."""
 import io
 import math
+import sys
 import threading
 import time
 
@@ -35,12 +36,21 @@ def _await_callback(start, timeout=5):
 def valid_roi(region):
     if not isinstance(region, dict): return False
     keys = ('left','top','width','height')
-    if not all(type(region.get(k)) in (int,float) and math.isfinite(region[k]) for k in keys):
+    if not all(type(region.get(k)) in (int, float) and 0 <= region[k] <= 1 for k in keys):
         return False
-    return (0 <= region['left'] < 1 and 0 <= region['top'] < 1
-            and 0 < region['width'] <= 1 and 0 < region['height'] <= 1
+    return (region['left'] < 1 and region['top'] < 1
+            and region['width'] > 0 and region['height'] > 0
             and region['left']+region['width'] <= 1.000001
             and region['top']+region['height'] <= 1.000001)
+
+
+def saved_roi(region):
+    """Validated window-relative coordinates including the original aspect ratio."""
+    if valid_roi(region):
+        aspect = region.get('reference_aspect')
+        if type(aspect) in (int, float) and 0 < aspect <= sys.float_info.max:
+            return {k: region[k] for k in ('left', 'top', 'width', 'height', 'reference_aspect')}
+    return None
 
 
 def pixel_rect(region,width,height):

@@ -1,38 +1,15 @@
 import os
-import tempfile
 import unittest
-from pathlib import Path
 from unittest.mock import patch
 
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 
-from PySide6.QtWidgets import QApplication
-
 import display_panel
-import mac_app
-import tracker
+from tests.controller_case import ControllerCase
 from liquid_glass import ChipRowLayout
 
 
-class ChipOverflowTests(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        cls.app = QApplication.instance() or QApplication([])
-
-    def setUp(self):
-        self.temp = tempfile.TemporaryDirectory()
-        self.base = patch.object(tracker, 'BASE', Path(self.temp.name))
-        self.base.start()
-        self.c = mac_app.Controller(self.app, start_worker=False, restore=False)
-        self.c.timer.stop()
-
-    def tearDown(self):
-        self.c.key_repeat.shutdown()
-        self.c.start_captures.close()
-        self.c.window.deleteLater()
-        self.app.processEvents()
-        self.base.stop()
-        self.temp.cleanup()
+class ChipOverflowTests(ControllerCase):
 
     def settle(self, compact):
         c = self.c

@@ -116,7 +116,7 @@ def delete_icon(filename, base=None):
 
 def valid_slot(entry):
     """Validate one persisted potion slot dict (supports icon-based and/or ROI-based slots)."""
-    from window_capture import valid_roi
+    from window_capture import saved_roi
 
     if not isinstance(entry, dict):
         return False
@@ -128,11 +128,7 @@ def valid_slot(entry):
         return False
     icon = entry.get('icon')
     has_icon = isinstance(icon, str) and bool(ICON_FILE_RE.fullmatch(icon))
-    roi = entry.get('roi')
-    has_roi = False
-    if roi is not None:
-        aspect = roi.get('reference_aspect') if isinstance(roi, dict) else None
-        has_roi = bool(valid_roi(roi) and type(aspect) in (int, float) and math.isfinite(aspect) and aspect > 0)
+    has_roi = saved_roi(entry.get('roi')) is not None
     sig = entry.get('sig')
     has_sig = isinstance(sig, str) and bool(SIG_RE.fullmatch(sig))
     if not (has_icon or has_roi or has_sig):
@@ -145,7 +141,7 @@ def valid_slot(entry):
 
 def clean_slots(entries):
     """Return a sanitized list of valid potion slot dicts."""
-    from window_capture import valid_roi
+    from window_capture import saved_roi
     if not isinstance(entries, list):
         return []
     result = []
@@ -161,10 +157,8 @@ def clean_slots(entries):
                 cleaned['sig'] = entry['sig']
             if entry.get('reference_height') is not None:
                 cleaned['reference_height'] = int(round(entry['reference_height']))
-            roi = entry.get('roi')
-            aspect = roi.get('reference_aspect') if isinstance(roi, dict) else None
-            if valid_roi(roi) and type(aspect) in (int, float) and math.isfinite(aspect) and aspect > 0:
-                cleaned['roi'] = {k: roi[k] for k in ('left', 'top', 'width', 'height', 'reference_aspect')}
+            if (roi := saved_roi(entry.get('roi'))) is not None:
+                cleaned['roi'] = roi
             result.append(cleaned)
     return result
 

@@ -111,10 +111,11 @@ git add -A && git commit -m "변경 내용" && git push   # 이 컴퓨터에서 
 ## 테스트
 
 ```bash
+.venv/bin/python -m pip install -r requirements-test.txt
 QT_QPA_PLATFORM=offscreen .venv/bin/python -m unittest discover -s tests
 ```
 
-`git push`할 때마다 GitHub Actions가 Linux와 macOS에서 같은 테스트를 자동으로 돌려요.
+`git push`할 때마다 GitHub Actions가 Linux와 macOS에서 같은 테스트를 자동으로 돌려요. [속성 테스트와 증명 범위, 성능 측정법](tests/verification.md)을 참고하세요.
 
 ## 라이선스와 출처
 

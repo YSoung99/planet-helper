@@ -21,13 +21,15 @@ class StartCaptureTests(unittest.TestCase):
             for path in Path(folder).glob('*/*.json'):
                 metadata = json.loads(path.read_text())
                 self.assertEqual(metadata['baseline'], [100, .01])
-                self.assertEqual(Image.open(path.with_suffix('.png')).tobytes(), full.tobytes())
-                self.assertEqual(Image.open(path.parent/metadata['exp_image']).tobytes(), roi.tobytes())
+                for filename, expected in ((path.with_suffix('.png'), full), (path.parent/metadata['exp_image'], roi)):
+                    with Image.open(filename) as saved:
+                        self.assertEqual(saved.tobytes(), expected.tobytes())
             self.assertEqual(len(list(Path(folder).glob('*/*.json'))), 6)
             reopened = StartCaptures(folder)
             self.assertFalse(reopened.submit('20261101-150000-123', 'hunt-start', roi, roi, {}))
             reopened.close()
-            self.assertEqual(Image.open(Path(folder)/'20261101-150000-123'/'hunt-start.png').size, full.size)
+            with Image.open(Path(folder)/'20261101-150000-123'/'hunt-start.png') as saved:
+                self.assertEqual(saved.size, full.size)
 
     def test_transient_failure_retries_and_persistent_failure_does_not_stop_later_sessions(self):
         with tempfile.TemporaryDirectory() as folder:

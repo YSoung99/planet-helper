@@ -1,7 +1,6 @@
 """Regression tests for v1.4.46 telemetry-driven improvements."""
 import gzip
 import os
-import queue
 import tempfile
 import unittest
 from pathlib import Path
@@ -14,6 +13,7 @@ from PySide6.QtWidgets import QApplication
 
 import auto_hud
 import tracker
+from tests.worker_case import read_worker_event
 from mac_app import Controller
 
 
@@ -44,14 +44,6 @@ class TelemetryFixesTests(unittest.TestCase):
         self.assertIsNone(tracker.parse('43458794[55.55k]', total))
 
     def test_worker_recovers_inconsistent_fast_burst_using_medium_tier(self):
-        class Stop:
-            done = False
-            def is_set(self): return self.done
-            def wait(self, delay):
-                if delay == .15: return False
-                self.done = True
-                return True
-
         session = tracker.Session(level=162)
         for t, v in ((0.0, (211000000, 75.54)), (1.0, (211000000, 75.54)), (2.0, (211500000, 75.72))):
             session.accept(v, t, corroborated=True, baseline_verified=True)
@@ -69,19 +61,7 @@ class TelemetryFixesTests(unittest.TestCase):
         def medium(rgb):
             return SimpleNamespace(txts=('212003210[75.89%]',), scores=(0.98,))
 
-        image = Image.new('RGB', (180, 27), '#404040')
-        image.putpixel((2, 2), (255, 255, 255))
-        fake = SimpleNamespace(
-            running=True, generation=1, region={'left': 0, 'top': 0, 'width': 180, 'height': 27},
-            engine=tracker.TwoTierOcr(medium, fast),
-            stop=Stop(), events=queue.Queue(), scan_seconds=0, target_seconds=1, session=session,
-        )
-        process = SimpleNamespace(nice=lambda value: None, cpu_times=lambda: (0, 0))
-        with tempfile.TemporaryDirectory() as tmp, patch.object(tracker, 'BASE', Path(tmp)), \
-                patch('psutil.Process', return_value=process), patch('psutil.cpu_percent', return_value=0), \
-                patch.object(tracker, 'capture_image', return_value=image):
-            tracker.App.worker(fake)
-            event = fake.events.get_nowait()
+        event = read_worker_event(session, medium, fast)
         self.assertEqual(event[1], (212003210, 75.89))
 
     def test_scan_period_recovers_fast_when_hud_lost_mid_session(self):

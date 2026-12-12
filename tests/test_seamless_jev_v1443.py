@@ -1,5 +1,6 @@
 """Tests for v1.4.43 seamless invisible JEV integration & shared Linux NativeOcr potion OCR."""
 import os
+from contextlib import contextmanager
 import tempfile
 import unittest
 from pathlib import Path
@@ -8,40 +9,26 @@ from unittest.mock import patch
 
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 from PIL import Image
-from PySide6.QtWidgets import QApplication
 
 import jev
 import jev_assist
 import native_ocr
 import potions
 import tracker
-from mac_app import Controller
+from tests.controller_case import QtCase
 
 
-class SeamlessJevTests(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        cls.app = QApplication.instance() or QApplication([])
-
-    def _make_controller(self, tmp):
-        c = Controller(self.app, start_worker=False, restore=False)
-        c.timer.stop()
-        c.jev_arbiter = jev.Arbiter(lambda: c.jev_enabled, cooldown=0, runner=lambda w: w())
-        c.potion_reader = potions.Reader(arbiter=c.jev_arbiter)
-        return c
-
-    def _cleanup(self, c):
-        c.key_repeat.shutdown()
-        c.start_captures.close()
-        c._shutdown_probes()
-        c.window.hide()
-        c.window.deleteLater()
-        self.app.processEvents()
+class SeamlessJevTests(QtCase):
+    @contextmanager
+    def jev_controller(self):
+        with self.controller() as c:
+            c.jev_arbiter = jev.Arbiter(lambda: c.jev_enabled, cooldown=0, runner=lambda w: w())
+            c.potion_reader = potions.Reader(arbiter=c.jev_arbiter)
+            yield c
 
     def test_potion_registration_quietly_prefills_name_and_shop_price_when_jev_enabled(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(tracker, 'BASE', Path(tmp)):
-            c = self._make_controller(tmp)
-            try:
+            with self.jev_controller() as c:
                 c.jev_enabled = True
                 roi = {'left': 0.85, 'top': 0.85, 'width': 0.05, 'height': 0.05, 'reference_aspect': 16 / 9}
                 shot = Image.new('RGB', (1000, 600), (30, 40, 50))
@@ -55,13 +42,10 @@ class SeamlessJevTests(unittest.TestCase):
                 self.assertEqual(get_int.call_args.args[3], 2300)
                 self.assertEqual(c.potion_slots[0]['name'], '쭈쭈바')
                 self.assertEqual(c.potion_slots[0]['unit_cost'], 2300)
-            finally:
-                self._cleanup(c)
 
     def test_meso_drop_near_potion_restock_suggests_potion_purchase_with_zero_jev_calls(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(tracker, 'BASE', Path(tmp)):
-            c = self._make_controller(tmp)
-            try:
+            with self.jev_controller() as c:
                 c.jev_enabled = True
                 c.running = True
                 c.session.potions.observe('쭈쭈바', 100, unit_cost=2300, stamp=10.0)
@@ -71,13 +55,10 @@ class SeamlessJevTests(unittest.TestCase):
                     hint = c.meso_change_suggestion(0, -920_000)
                 self.assertEqual(hint, '물약 구매')
                 ask.assert_not_called()
-            finally:
-                self._cleanup(c)
 
     def test_npc_loot_sale_or_hunting_meso_jump_silently_hides_prompt_without_nagging(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(tracker, 'BASE', Path(tmp)):
-            c = self._make_controller(tmp)
-            try:
+            with self.jev_controller() as c:
                 c.jev_enabled = True
                 c.running = True
                 c.session.meso.observe(5_000_000, active_seconds=0.0)
@@ -88,13 +69,10 @@ class SeamlessJevTests(unittest.TestCase):
                     c.update_meso_change_prompt()
                 self.assertTrue(c.meso_change_prompt.isHidden())
                 self.assertEqual(c.session.meso.marked, set())
-            finally:
-                self._cleanup(c)
 
     def test_local_buff_interval_explains_efficiency_change_without_calling_jev(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(tracker, 'BASE', Path(tmp)):
-            c = self._make_controller(tmp)
-            try:
+            with self.jev_controller() as c:
                 c.jev_enabled = True
                 c.running = True
                 c.session.started = 0.0
@@ -103,8 +81,6 @@ class SeamlessJevTests(unittest.TestCase):
                     tag = c.change_suggestion(dict(minute=6, before=1000.0, after=500.0))
                 self.assertEqual(tag, '경험치 버프 변화')
                 ask.assert_not_called()
-            finally:
-                self._cleanup(c)
 
     def test_potion_suspicious_drop_disagreement_uses_jev_tie_break(self):
         arbiter = jev.Arbiter(lambda: True, cooldown=0, runner=lambda w: w())
@@ -122,8 +98,7 @@ class SeamlessJevTests(unittest.TestCase):
 
     def test_map_reading_schedules_one_quiet_retry_when_occluded_at_start(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(tracker, 'BASE', Path(tmp)):
-            c = self._make_controller(tmp)
-            try:
+            with self.jev_controller() as c:
                 c.running = True
                 sid = c.session.session_id
                 c.map_read_attempts = (sid, 1)
@@ -131,8 +106,6 @@ class SeamlessJevTests(unittest.TestCase):
                 with patch.object(c, '_monotonic', return_value=100.0):
                     c.apply_map_results()
                 self.assertEqual(c.map_retry_at, (sid, 100.0 + c.MAP_RETRY_DELAY))
-            finally:
-                self._cleanup(c)
 
     def test_potions_reuses_shared_linux_native_ocr_engine(self):
         fake_native = native_ocr.NativeOcr(SimpleNamespace(

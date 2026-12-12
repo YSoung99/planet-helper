@@ -391,7 +391,7 @@ class MenuAndSettingsMixin:
         text, ok = QInputDialog.getText(
             self.window, '목표 EXP',
             '이번 측정의 목표 EXP를 입력해 주세요. (예: 3억, 5000만, 300000000)\n총 획득 EXP가 이 값에 닿으면 한 번 알려 드려요.',
-            text=goals.format_goal(self.goal_alerts.goal) if self.goal_alerts.goal else '')
+            text=f'{self.goal_alerts.goal:,}' if self.goal_alerts.goal else '')
         if not ok:
             return
         value = goals.parse_goal(text)
@@ -405,7 +405,7 @@ class MenuAndSettingsMixin:
 
     def set_goal(self, value):
         session = self.session
-        gained = session.last[0] - session.first[0] if session.first is not None else 0
+        gained = session.gained
         self.goal_alerts.set_goal(value, gained)
         if value is None:
             self.goal_alerts.default_goal = None

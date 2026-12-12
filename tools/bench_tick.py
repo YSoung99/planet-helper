@@ -160,15 +160,18 @@ def main():
     parser.add_argument('--warmup', type=float, default=20, help='seconds of start-up (HUD discovery) excluded from the numbers')
     parser.add_argument('--interval', type=float, default=.002, help='sampler period; 0 disables sampling (clean process-CPU number)')
     parser.add_argument('--top', type=int, default=0, help='print the N hottest source lines per group')
+    parser.add_argument('--fixture', action='store_true',
+                        help='replay the repository Lv.168 frame without reading any user settings or captures')
     args = parser.parse_args()
 
-    paths = pick_frames(3)
+    paths = ([Path(__file__).resolve().parents[1]/'tests/fixtures/new-lv168-1756x988.png']
+             if args.fixture else pick_frames(3))
     print('frames:', [Path(p).parent.name+'/'+Path(p).name for p in paths], 'mode:', args.mode)
     data = Path(tempfile.mkdtemp(prefix='bench-tick-'))
     try:
-        if (USER_DATA/'settings.json').is_file():
+        if not args.fixture and (USER_DATA/'settings.json').is_file():
             shutil.copy(USER_DATA/'settings.json', data/'settings.json')
-        if (USER_DATA/'records/potion-icons').is_dir():
+        if not args.fixture and (USER_DATA/'records/potion-icons').is_dir():
             (data/'records').mkdir()
             shutil.copytree(USER_DATA/'records/potion-icons', data/'records/potion-icons')
         import tracker
@@ -206,7 +209,7 @@ def main():
                 if args.interval: sampler.start()
                 ticks = 0
                 measuring = False
-                while time.monotonic()-started < args.seconds+args.warmup:
+                while not measuring or time.monotonic()-started < args.seconds:
                     tick = time.monotonic()
                     if not measuring and tick-started >= args.warmup:
                         measuring = True
@@ -264,6 +267,7 @@ def main():
             pass
     finally:
         shutil.rmtree(data, ignore_errors=True)
+    sys.stdout.flush()
     os._exit(0)
 
 

@@ -139,19 +139,14 @@ def level_eta_text(rate, session, *, compact=False, now=None):
             f'({remaining/session.total*100:.1f}% 남음){ups}')
 
 
-def recent_minute_gains(session, now, count=12):
+def recent_minute_gains(session, now, count=tracker.CHART_MINUTES):
     """EXP gained in each of the last `count` hunting minutes, oldest first."""
+    if not session.hunt_points or session.started is None:
+        return []
     hunted = session.elapsed(now)
-    gains = []
-    for back in range(count):
-        if 60*(back+1) > hunted:
-            break
-        newer = session.hunt_gain(60*back, now) if back else (0, 0)
-        older = session.hunt_gain(60*(back+1), now)
-        if older is None or newer is None:
-            break
-        gains.append(max(0, older[0]-newer[0]))
-    return gains[::-1]
+    minutes = min(count, int(hunted//60))
+    boundaries = [session.hunt_gained_at(hunted-60*i) for i in range(minutes, -1, -1)]
+    return [max(0, b-a) for a, b in zip(boundaries, boundaries[1:])]
 
 
 class TrackerWindow(QWidget):
@@ -1243,7 +1238,7 @@ class SharedController(MenuAndSettingsMixin, MesoAndProbesMixin, JevMixin, MapSe
                         capture_finished_monotonic=details.get('capture_finished_monotonic'),
                         hunt_started_monotonic=session.started,
                         baseline=session.first, current=session.last, ocr_value=value,
-                        gained=session.stats(observed_at)[0], raw=raw, confidence=float(score),
+                        gained=session.gained, raw=raw, confidence=float(score),
                         variants=details.get('variants', []), status=self.status.get(),
                         backend=details.get('backend'), window_id=details.get('window_id'),
                         window_title=details.get('window_title'), window_bounds=details.get('window_bounds'),
@@ -1393,7 +1388,7 @@ class SharedController(MenuAndSettingsMixin, MesoAndProbesMixin, JevMixin, MapSe
             else:
                 self.capture_failures.pop(key, None)
         now = time.monotonic()
-        gained = self.session.last[0]-self.session.first[0] if self.session.first is not None else 0
+        gained = self.session.gained
         total_tip = ('확인 필요 · '+self.session.stop_reason if self.session.blocked
                      else '현재 확정 경험치 − 시작 기준 경험치')
         set_exp_stat(self.total_label, f'{gained:,.0f}', total_tip)

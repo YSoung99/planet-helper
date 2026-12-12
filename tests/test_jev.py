@@ -1,6 +1,5 @@
 import os
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
-from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -12,6 +11,7 @@ import jev
 import jev_assist
 import meso
 import tracker
+from tests.controller_case import ControllerCase
 
 
 def sync_arbiter(enabled=True, cooldown=0.0):
@@ -207,24 +207,10 @@ class AssistTests(unittest.TestCase):
         self.assertIsNone(ring.before(-1))
 
 
-class ControllerTests(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        from PySide6.QtWidgets import QApplication
-        cls.app = QApplication.instance() or QApplication([])
-
+class ControllerTests(ControllerCase):
     def setUp(self):
-        from mac_app import Controller
-        self.temp = tempfile.TemporaryDirectory()
-        self.base = patch.object(tracker, 'BASE', Path(self.temp.name))
-        self.base.start()
-        self.c = Controller(self.app, start_worker=False, restore=False)
-        self.c.timer.stop()
+        super().setUp()
         self.c.jev_arbiter = jev.Arbiter(lambda: self.c.jev_enabled, cooldown=0, runner=lambda work: work())
-
-    def tearDown(self):
-        self.c.key_repeat.shutdown(); self.c.start_captures.close(); self.c.window.hide(); self.c.window.deleteLater()
-        self.app.processEvents(); self.base.stop(); self.temp.cleanup()
 
     def test_nothing_is_asked_while_jev_is_off(self):
         c = self.c

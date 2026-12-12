@@ -68,9 +68,9 @@ class MapSegments:
 
     @staticmethod
     def _segment(name, start, hunted, gained, meso):
-        hunted = max(hunted, start[0])
-        segment = {'map': name, 'start': round(start[0], 1), 'end': round(hunted, 1),
-                   'exp': max(0, int(gained - start[1])), 'active': round(hunted - start[0], 1)}
+        left, right = round(start[0], 1), round(max(hunted, start[0]), 1)
+        segment = {'map': name, 'start': left, 'end': right,
+                   'exp': max(0, int(gained - start[1])), 'active': round(right - left, 1)}
         if meso is not None and start[2] is not None:
             segment['meso'] = int(meso - start[2])
         return segment

@@ -5,9 +5,14 @@ engine = (base / 'RepeatEngine.swift').read_text()
 assert engine.count('CGEventSource(stateID: .privateState)') == 1
 assert 'options: .defaultTap' in engine
 assert 'return suppress ? nil : Unmanaged.passUnretained(event)' in engine
-engine = engine.replace('Permissions(listen: CGPreflightListenEventAccess(), post: CGPreflightPostEventAccess())',
-                        'Permissions(listen: testListen, post: testPost)')
+permissions = """Permissions(listen: CGPreflightListenEventAccess(),
+                    post: CGPreflightPostEventAccess() || AXIsProcessTrusted())"""
+engine = engine.replace(permissions, 'Permissions(listen: testListen, post: testPost)')
 engine = engine.replace('NSWorkspace.shared.frontmostApplication?.bundleIdentifier == targetBundleID', 'testTarget')
+for call in ('CGPreflightListenEventAccess()', 'CGPreflightPostEventAccess()', 'AXIsProcessTrusted()',
+             'NSWorkspace.shared.frontmostApplication'):
+    if call in engine:
+        raise RuntimeError(f'Unstubbed call: {call}')
 assert engine.count('if resume { start() }') == 1
 engine = engine.replace('if resume { start() }', 'if resume { testResumeAfterSettings() }')
 assert engine.count('down.post(tap: .cghidEventTap)') == 1

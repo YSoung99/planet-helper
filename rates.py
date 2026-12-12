@@ -1,10 +1,12 @@
 """Rates use matching EXP/time endpoints; display cadence belongs to the UI."""
 
+from bisect import bisect_right
+from operator import itemgetter
 from itertools import chain, pairwise, takewhile
 
 
 def estimate(samples, anchor, now, ended=None, window=180, minimum=60, idle=0.0,
-             gap_seconds=0.0, gap_gain=0, last_gap=None):
+             gap_seconds=0.0, gap_gain=0, last_gap=None, *, continuous_since=None):
     """`idle` is break time between anchor and the last sample; the cumulative
     average uses observed hunting time and its corresponding EXP only.
     The recent window stays in real time and is withheld if it crosses a gap.
@@ -33,8 +35,14 @@ def estimate(samples, anchor, now, ended=None, window=180, minimum=60, idle=0.0,
     if last_gap and last_gap[0] < end and cutoff < last_gap[1]:
         result['recent_status'] = 'gap'
         return result
-    # Walk backward only as far as the cutoff. The anchor precedes retained samples.
-    points = chain(takewhile(lambda point: point[0] > start, reversed(samples)), (anchor,))
+    # Session tracks the last interruption. In a known continuous suffix only
+    # the bracketing pair matters. Unindexed traces still need the full gap check.
+    if (continuous_since is not None and continuous_since <= cutoff < end
+            and start <= samples[0][0] <= cutoff):
+        i = bisect_right(samples, cutoff, key=itemgetter(0))
+        points = (samples[i], samples[i-1])
+    else:
+        points = chain(takewhile(lambda point: point[0] > start, reversed(samples)), (anchor,))
     boundary = None
     for (right, right_exp), (left, left_exp) in pairwise(points):
         if right > cutoff and left < end and round(right-left, 3) > 10:

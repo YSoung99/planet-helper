@@ -1,23 +1,11 @@
 import os
 os.environ.setdefault('QT_QPA_PLATFORM','offscreen')
-from pathlib import Path
-import tempfile
-import unittest
 from unittest.mock import patch
-from PySide6.QtWidgets import QApplication
 import tracker
-from mac_app import Controller
+from tests.controller_case import ControllerCase
 
 
-class ViewTests(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):cls.app=QApplication.instance() or QApplication([])
-    def setUp(self):
-        self.temp=tempfile.TemporaryDirectory();self.base=patch.object(tracker,'BASE',Path(self.temp.name));self.base.start()
-        self.c=Controller(self.app,start_worker=False,restore=False);self.c.timer.stop()
-    def tearDown(self):
-        self.c.key_repeat.shutdown();self.c.start_captures.close();self.c.window.hide();self.c.window.deleteLater()
-        self.app.processEvents();self.base.stop();self.temp.cleanup()
+class ViewTests(ControllerCase):
     def test_compact_full_transition_preserves_current_measurement_and_settings(self):
         session=self.c.session;helper=self.c.key_repeat
         self.assertTrue(self.c.compact);self.assertEqual(self.c.window.width(),320)

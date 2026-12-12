@@ -1,6 +1,7 @@
 """Past measurements with hunting-spot memos, for comparing efficiency."""
 import json
 import threading
+from collections import Counter, defaultdict
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -16,7 +17,7 @@ BLOCKED_ACK_FILE = 'blocked-ack.json'
 JUMP_REASON = '캐릭터 전환 의심 · 레벨 점프 초과'
 INHERIT_TOLERANCE = .05   # EXP continuity window (share of the level's requirement)
 CACHE_FILE = '.summary-cache.json'
-CACHE_VERSION = 7
+CACHE_VERSION = 8  # Recompute changes for records with exact minute boundaries.
 _cache_lock = threading.Lock()
 _memory_cache = {}
 
@@ -259,10 +260,27 @@ def _record_stamp(csv_path):
         return [csv_stat.st_mtime_ns, csv_stat.st_size, 0, 0]
 
 
+def _copy_summary_row(entry):
+    """Detach the editable containers on both cache insertion and lookup."""
+    row = dict(entry)
+    row['changes'] = [dict(change) for change in row.get('changes') or ()]
+    row['exp_buff_intervals'] = {
+        key: [list(span) for span in spans]
+        for key, spans in (row.get('exp_buff_intervals') or {}).items()
+        if isinstance(spans, list)
+    }
+    if 'map_segments' in row:
+        row['map_segments'] = [dict(part) for part in row['map_segments'] or ()]
+    if row.get('potions'):
+        data = row['potions']
+        row['potions'] = dict(data, items=[dict(item) for item in data.get('items', ())])
+    return row
+
+
 def _encode_cached_row(row):
     if row is None:
         return None
-    encoded = dict(row)
+    encoded = _copy_summary_row(row)
     started = encoded.get('started')
     encoded['started'] = started.isoformat() if isinstance(started, datetime) else None
     return encoded
@@ -271,19 +289,13 @@ def _encode_cached_row(row):
 def _decode_cached_row(entry):
     if entry is None:
         return None
-    row = dict(entry)
+    row = _copy_summary_row(entry)
     started = row.get('started')
     if isinstance(started, str):
         try:
             row['started'] = datetime.fromisoformat(started)
         except ValueError:
             row['started'] = None
-    row['changes'] = [dict(change) for change in row.get('changes') or ()]
-    row['exp_buff_intervals'] = {
-        key: [list(span) for span in spans]
-        for key, spans in (row.get('exp_buff_intervals') or {}).items()
-        if isinstance(spans, list)
-    }
     return row
 
 
@@ -450,15 +462,12 @@ def spot_key(memo):
 
 def spot_spellings(memos):
     """For each spacing-insensitive key, the spelling used most often (latest wins ties)."""
-    counts, latest = {}, {}
-    for order, memo in enumerate(memos):
-        if not memo: continue
-        key = spot_key(memo)
-        counts.setdefault(key, {}).setdefault(memo, 0)
-        counts[key][memo] += 1
-        latest.setdefault(key, {})[memo] = -order
-    return {key: max(spellings, key=lambda memo: (spellings[memo], latest[key][memo]))
-            for key, spellings in counts.items()}
+    counts = defaultdict(Counter)
+    for memo in memos:
+        if memo:
+            counts[spot_key(memo)][memo] += 1
+    # Rows are newest first. Counter retains insertion order for ties.
+    return {key: spellings.most_common(1)[0][0] for key, spellings in counts.items()}
 
 
 def by_memo(rows):
@@ -659,12 +668,7 @@ def period_text(rows, now=None):
 
 def by_level(rows):
     """Weighted per-minute average per level (total EXP / total hunting time)."""
-    groups = {}
-    for row in comparable(rows):
-        if row['level'] is None: continue
-        gained, active = groups.get(row['level'], (0, 0.0))
-        groups[row['level']] = (gained+row['rate_gain'], active+row['rate_seconds'])
-    return [(level, gained*60/active) for level, (gained, active) in sorted(groups.items())]
+    return [(level, rate) for level, rate, _, _ in _level_rates(rows)]
 
 
 def comparable(rows):
@@ -900,38 +904,14 @@ def stat_card(title, *, theme='dark'):
 
 def ranking_table(first_header, *, theme='dark'):
     """Rank / name / per-minute bar / hunting time / count."""
-    from PySide6.QtCore import Qt, QRectF
-    from PySide6.QtGui import QColor
-    from PySide6.QtWidgets import (QTableWidget, QHeaderView, QAbstractItemView, QStyledItemDelegate)
-
-    tokens = liquid_glass.get_tokens(theme)
-
-    class BarDelegate(QStyledItemDelegate):
-        def paint(self, painter, option, index):
-            share = index.data(Qt.ItemDataRole.UserRole) or 0
-            box = QRectF(option.rect).adjusted(4, 6, -8, -6)
-            painter.save()
-            painter.fillRect(QRectF(box.left(), box.top(), box.width()*share, box.height()), QColor(tokens['bar_fill']))
-            painter.setPen(QColor(tokens['text_primary']))
-            painter.drawText(box.adjusted(6, 0, 0, 0), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
-                             index.data())
-            painter.restore()
-
-    table = QTableWidget(0, 5)
-    table.setHorizontalHeaderLabels(['#', first_header, '분당 평균', '사냥 시간', '횟수'])
-    table.verticalHeader().setVisible(False)
-    table.setAlternatingRowColors(True); table.setShowGrid(False)
-    table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
-    table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
-    table.setItemDelegateForColumn(2, BarDelegate(table))
-    header = table.horizontalHeader()
-    header.setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
-    header.setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
-    return table
+    return _ranking_table(['#', first_header, '분당 평균', '사냥 시간', '횟수'], theme)
 
 
 def spot_ranking_table(*, theme='dark'):
-    """Rank / spot / per-minute EXP bar / hourly meso / hunting time / count."""
+    return _ranking_table(['#', '사냥터', '분당 EXP', '시간당 메소', '사냥 시간', '횟수', '최고 분당'], theme)
+
+
+def _ranking_table(columns, theme):
     from PySide6.QtCore import Qt, QRectF
     from PySide6.QtGui import QColor
     from PySide6.QtWidgets import (QTableWidget, QHeaderView, QAbstractItemView, QStyledItemDelegate)
@@ -949,8 +929,8 @@ def spot_ranking_table(*, theme='dark'):
                              index.data())
             painter.restore()
 
-    table = QTableWidget(0, 7)
-    table.setHorizontalHeaderLabels(['#', '사냥터', '분당 EXP', '시간당 메소', '사냥 시간', '횟수', '최고 분당'])
+    table = QTableWidget(0, len(columns))
+    table.setHorizontalHeaderLabels(columns)
     table.verticalHeader().setVisible(False)
     table.setAlternatingRowColors(True); table.setShowGrid(False)
     table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
@@ -1010,13 +990,18 @@ def fill_ranking(table, entries):
 
 def level_ranking(rows):
     """Like by_memo, but per level, highest level first."""
+    return [(f'Lv.{level}', rate, active, count)
+            for level, rate, active, count in reversed(_level_rates(rows))]
+
+
+def _level_rates(rows):
     groups = {}
     for row in comparable(rows):
         if row['level'] is None: continue
         gained, active, count = groups.get(row['level'], (0, 0.0, 0))
         groups[row['level']] = (gained+row['rate_gain'], active+row['rate_seconds'], count+1)
-    return [(f'Lv.{level}', gained*60/active, active, count)
-            for level, (gained, active, count) in sorted(groups.items(), reverse=True) if active]
+    return [(level, gained*60/active, active, count)
+            for level, (gained, active, count) in sorted(groups.items()) if active]
 
 
 def meso_cell(row):

@@ -1,18 +1,16 @@
 import os
 import tempfile
 import unittest
-from datetime import datetime
 from pathlib import Path
 from unittest.mock import patch
 
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
-from PySide6.QtWidgets import QApplication
 
 import map_compare
 import map_segments
 import record_history
 import tracker
-from mac_app import Controller
+from tests.controller_case import ControllerCase
 from tests.test_spot_ranking import row
 
 
@@ -217,29 +215,12 @@ class BaselineTests(unittest.TestCase):
             self.assertIn(text, tip)
 
 
-class ControllerTests(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        cls.app = QApplication.instance() or QApplication([])
-
+class ControllerTests(ControllerCase):
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory()
-        self.base = patch.object(tracker, 'BASE', Path(self.temp.name))
-        self.base.start()
-        self.c = Controller(self.app, start_worker=False, restore=False)
-        self.c.timer.stop()
+        super().setUp()
         s = self.c.session
         s.level, s.total, s.started, s.first, s.last = 171, tracker.EXP_TABLE[171], 100.0, (1000, 1.0), (61000, 2.0)
         self.c.running = True
-
-    def tearDown(self):
-        self.c.key_repeat.shutdown()
-        self.c.start_captures.close()
-        self.c.window.hide()
-        self.c.window.deleteLater()
-        self.app.processEvents()
-        self.base.stop()
-        self.temp.cleanup()
 
     def test_checks_split_the_session_and_unreadable_ones_do_not(self):
         c, s = self.c, self.c.session

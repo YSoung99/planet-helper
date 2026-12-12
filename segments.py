@@ -8,6 +8,8 @@ import json
 import math
 from pathlib import Path
 
+import numpy as np
+
 import tracker
 
 MIN_SIDE = 4          # active minutes needed on each side of a change
@@ -18,22 +20,37 @@ MIN_SCORE = 2.75      # difference / standard error (best-of-many splits, so >2 
 def active_minutes(snapshots):
     """(minute index, EXP) for full hunting minutes, skipping breaks and their edges."""
     values = [s.get('one') for s in snapshots]
-    out = []
-    for i, value in enumerate(values):
-        if not value:
-            continue
-        neighbours = [values[j] for j in (i-1, i+1) if 0 <= j < len(values)]
-        if any(not v for v in neighbours):
-            continue  # a minute next to a break is partly idle
-        out.append((snapshots[i]['index'], value))
-    return out
+    return [(snapshots[i]['index'], value) for i, value in enumerate(values)
+            if value and (not i or values[i-1]) and (i+1 == len(values) or values[i+1])]
 
 
 def _best_split(points):
+    # For fixed n and total variance, maximizing the pooled t score is equivalent
+    # to maximizing between-group variance. Rank all cuts with centered prefix
+    # sums, then use the original arithmetic for the winner and numerical ties.
+    values = [v for _, v in points]
+    n = len(values)
+    if n < 2*MIN_SIDE:
+        return None
+    cuts = range(MIN_SIDE, n-MIN_SIDE+1)
+    if n >= 32:
+        x = np.asarray(values, dtype=float)
+        spread = float(np.ptp(x))
+        if spread == 0 and float(x[0]).is_integer():
+            cuts = (MIN_SIDE,)
+        # The legacy zero-variance score uses 1e-9 instead of infinity.
+        # For tiny steps a neighboring cut can outrank a perfect split.
+        elif spread > n * 1e-9:
+            k = np.arange(MIN_SIDE, n-MIN_SIDE+1)
+            centered = x - x.mean()
+            prefix = centered.cumsum()
+            contrast = np.abs(n*prefix[k-1] - k*prefix[-1]) / np.sqrt(k*(n-k))
+            # Include cuts within summation roundoff, in original tie order.
+            slack = 32 * n * math.ulp(float(np.abs(x).max())) * math.sqrt(n)
+            cuts = k[contrast >= contrast.max()-slack].tolist()
     best = None
-    for k in range(MIN_SIDE, len(points)-MIN_SIDE+1):
-        left = [v for _, v in points[:k]]
-        right = [v for _, v in points[k:]]
+    for k in cuts:
+        left, right = values[:k], values[k:]
         ml, mr = sum(left)/len(left), sum(right)/len(right)
         var = (sum((v-ml)**2 for v in left)+sum((v-mr)**2 for v in right))/max(1, len(points)-2)
         error = math.sqrt(var*(1/len(left)+1/len(right))) or 1e-9

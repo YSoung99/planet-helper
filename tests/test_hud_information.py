@@ -1,17 +1,13 @@
 import os
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
-import tempfile
 import unittest
 from dataclasses import replace
-from pathlib import Path
 from unittest.mock import patch
 
-from PySide6.QtWidgets import QApplication
 from auto_hud import Confirmation, AutomaticCapture, HudNotFound
 from hud_information import HudInformation
 from test_auto_hud import hud, snapshot
-import tracker
-from mac_app import Controller
+from tests.controller_case import ControllerCase
 
 
 class InformationTests(unittest.TestCase):
@@ -77,18 +73,7 @@ class InformationTests(unittest.TestCase):
         self.assertNotIn('full_game_image', second.info)
 
 
-class InformationControllerTests(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls): cls.app = QApplication.instance() or QApplication([])
-    def setUp(self):
-        self.temp = tempfile.TemporaryDirectory()
-        self.patch = patch.object(tracker, 'BASE', Path(self.temp.name)); self.patch.start()
-        self.c = Controller(self.app, start_worker=False, restore=False); self.c.timer.stop()
-    def tearDown(self):
-        if self.c.info_dialog is not None:
-            self.c.info_dialog.close()
-        self.c.key_repeat.shutdown(); self.c.start_captures.close(); self.c.window.hide()
-        self.c.window.deleteLater(); self.app.processEvents(); self.patch.stop(); self.temp.cleanup()
+class InformationControllerTests(ControllerCase):
 
     def test_information_button_opens_one_live_dialog_and_tracks_real_observation_metadata(self):
         c = self.c; c.running = True
@@ -97,7 +82,7 @@ class InformationControllerTests(unittest.TestCase):
                            ui_kind='classic', game_image_size=(2484,1432), temporal={'selected':1})))
         c.poll()
         self.assertEqual(c.ui_label.text(), '인식 UI: 클래식 UI')
-        with patch('mac_app.native_overlay'):
+        with patch(self.controller_type.__module__ + '.native_overlay'):
             c.show_information(); first = c.info_dialog
             c.show_information(); self.assertIs(c.info_dialog, first)
         self.assertTrue(first.isVisible())

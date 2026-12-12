@@ -10,7 +10,7 @@ from unittest.mock import patch
 
 from PySide6.QtGui import QColor, QPalette
 from PySide6.QtWidgets import (
-    QAbstractButton, QApplication, QCheckBox, QComboBox, QDialog, QInputDialog, QLabel,
+    QAbstractButton, QCheckBox, QComboBox, QDialog, QInputDialog, QLabel,
     QLineEdit, QMessageBox, QPushButton, QSpinBox, QTableWidget, QWidget,
 )
 
@@ -19,6 +19,7 @@ import liquid_glass
 import linux_app
 import mac_app
 import tracker
+from tests.controller_case import ControllerCase
 
 
 def _luminance(color):
@@ -295,26 +296,7 @@ class LiquidGlassPlatformHooksTests(unittest.TestCase):
         self.assertTrue(recorded['closed'])
 
 
-class LiquidGlassWidgetAndThemeTests(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        cls.app = QApplication.instance() or QApplication([])
-
-    def setUp(self):
-        self.temp = tempfile.TemporaryDirectory()
-        self.base = patch.object(tracker, 'BASE', Path(self.temp.name))
-        self.base.start()
-        self.c = mac_app.Controller(self.app, start_worker=False, restore=False)
-        self.c.timer.stop()
-
-    def tearDown(self):
-        self.c.key_repeat.shutdown()
-        self.c.start_captures.close()
-        self.c.window.hide()
-        self.c.window.deleteLater()
-        self.app.processEvents()
-        self.base.stop()
-        self.temp.cleanup()
+class LiquidGlassWidgetAndThemeTests(ControllerCase):
 
     def test_theme_switching_persists_survives_restart_and_updates_menu(self):
         c = self.c

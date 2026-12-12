@@ -21,28 +21,13 @@ import jev_assist
 import meso
 import records_backup
 import tracker
+from tests.worker_case import read_worker_event
 from mac_app import Controller
+from tests.controller_case import QtCase
 from update_panel import UpdatePanel
 
 
-class CoreV1447Tests(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        cls.app = QApplication.instance() or QApplication([])
-
-    def _make_controller(self):
-        c = Controller(self.app, start_worker=False, restore=False)
-        c.timer.stop()
-        return c
-
-    def _cleanup_controller(self, c):
-        c.key_repeat.shutdown()
-        c.start_captures.close()
-        c._shutdown_probes()
-        c.window.hide()
-        c.window.deleteLater()
-        self.app.processEvents()
-
+class CoreV1447Tests(QtCase):
     def test_level_up_step_caps_block_character_switch_jumps(self):
         def val(exp, lvl):
             return (exp, round(exp / tracker.EXP_TABLE[lvl] * 100, 2))
@@ -71,8 +56,7 @@ class CoreV1447Tests(unittest.TestCase):
     def test_update_panel_writes_pending_update_and_resumes_with_repeat_enabled(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(tracker, 'BASE', Path(tmp)), \
                 patch.object(tracker, 'current_boot_id', return_value='boot-1447'):
-            c = self._make_controller()
-            try:
+            with self.controller() as c:
                 total = tracker.EXP_TABLE[170]
                 v1 = (10_000_000, round(10_000_000 / total * 100, 2))
                 v2 = (10_100_000, round(10_100_000 / total * 100, 2))
@@ -124,8 +108,6 @@ class CoreV1447Tests(unittest.TestCase):
                     with patch.object(c, 'shutdown', return_value=False):
                         panel2.apply(('cur', 'next', None))
                 self.assertFalse(checkpoint.exists())
-            finally:
-                self._cleanup_controller(c)
 
     def test_import_zip_and_cloud_pull_preserve_ended_metadata_and_skip_active_session(self):
         try:
@@ -225,14 +207,6 @@ class CoreV1447Tests(unittest.TestCase):
                 self.assertTrue((dst / 'records' / f'{sid}.csv').is_file())
 
     def test_worker_catches_stable_fast_tier_8_to_3_misread_on_increase(self):
-        class Stop:
-            done = False
-            def is_set(self): return self.done
-            def wait(self, delay):
-                if delay == .15: return False
-                self.done = True
-                return True
-
         session = tracker.Session(level=162)
         for t, v in ((0.0, (226_000_000, 80.91)), (1.0, (226_000_000, 80.91)), (2.0, (226_000_000, 80.91))):
             session.accept(v, t, corroborated=True, baseline_verified=True)
@@ -246,26 +220,13 @@ class CoreV1447Tests(unittest.TestCase):
             medium_calls.append(1)
             return SimpleNamespace(txts=('226519981[81.09%]',), scores=(0.98,))
 
-        image = Image.new('RGB', (180, 27), '#404040')
-        image.putpixel((2, 2), (255, 255, 255))
-        fake = SimpleNamespace(
-            running=True, generation=1, region={'left': 0, 'top': 0, 'width': 180, 'height': 27},
-            engine=tracker.TwoTierOcr(medium, fast),
-            stop=Stop(), events=queue.Queue(), scan_seconds=0, target_seconds=1, session=session,
-        )
-        process = SimpleNamespace(nice=lambda value: None, cpu_times=lambda: (0, 0))
-        with tempfile.TemporaryDirectory() as tmp, patch.object(tracker, 'BASE', Path(tmp)), \
-                patch('psutil.Process', return_value=process), patch('psutil.cpu_percent', return_value=0), \
-                patch.object(tracker, 'capture_image', return_value=image):
-            tracker.App.worker(fake)
-            event = fake.events.get_nowait()
+        event = read_worker_event(session, medium, fast)
         self.assertGreaterEqual(len(medium_calls), 2)
         self.assertEqual(event[1], (226_519_981, 81.09))
 
     def test_meso_change_frame_uses_exact_result_frame_under_delayed_queue(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(tracker, 'BASE', Path(tmp)):
-            c = self._make_controller()
-            try:
+            with self.controller() as c:
                 c.jev_enabled = True
                 c.jev_full_screen = True
                 c.running = True
@@ -291,13 +252,10 @@ class CoreV1447Tests(unittest.TestCase):
                 c.meso_change_frames.clear()
                 c._capture_meso_change_frame(c.session.session_id, 0, c.generation, 150.0, frame=None)
                 self.assertFalse(c.meso_change_frames)
-            finally:
-                self._cleanup_controller(c)
 
     def test_apply_potion_slot_routes_through_jev_arbiter_and_respects_backoff(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(tracker, 'BASE', Path(tmp)):
-            c = self._make_controller()
-            try:
+            with self.controller() as c:
                 c.jev_enabled = True
                 crop_img = Image.new('RGB', (200, 100), (40, 80, 120))
                 roi = dict(left=0.1, top=0.8, width=0.1, height=0.15, reference_aspect=2.0)
@@ -320,13 +278,10 @@ class CoreV1447Tests(unittest.TestCase):
                 self.assertEqual(c.jev_arbiter.calls, 1)
                 self.assertTrue(c.jev_arbiter.in_backoff())
                 sig_mock.emit.assert_called_once()
-            finally:
-                self._cleanup_controller(c)
 
     def test_compact_meso_shows_potion_cost_and_show_history_reuses_dialog(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(tracker, 'BASE', Path(tmp)):
-            c = self._make_controller()
-            try:
+            with self.controller() as c:
                 c.session.potions.observe('쭈쭈바', 100, unit_cost=2300, stamp=1.0)
                 c.session.potions.observe('쭈쭈바', 90, unit_cost=2300, stamp=2.0)
                 c.update_potion_display(2.0)
@@ -340,8 +295,6 @@ class CoreV1447Tests(unittest.TestCase):
                 build_mock.assert_called_once()
                 self.assertEqual(fake_dialog.raise_.call_count, 2)
                 fake_dialog.activateWindow.assert_called_once()
-            finally:
-                self._cleanup_controller(c)
 
 
 if __name__ == '__main__':

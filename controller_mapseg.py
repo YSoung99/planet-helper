@@ -63,7 +63,7 @@ class MapSegmentMixin:
                     or session.first is None):
                 continue
             changed = session.map_segments.observe(
-                name, max(0.0, stamp-session.started), session.last[0]-session.first[0],
+                name, max(0.0, stamp-session.started), session.gained,
                 session.meso.observed_delta())
             if changed and session.map_segments.closed:
                 self.status.set(f'사냥터 이동 감지 · {name}')
@@ -84,7 +84,7 @@ class MapSegmentMixin:
         session = self.session
         hunted = session.elapsed(now)
         current = session.map_segments.segments(
-            hunted, session.last[0]-session.first[0], session.meso.observed_delta())[-1]
+            hunted, session.gained, session.meso.observed_delta())[-1]
         if current['active'] < map_compare.MIN_CURRENT_SECONDS:
             return None
         if current['start'] <= 0 and not session.map_segments.closed:

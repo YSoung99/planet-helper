@@ -4,22 +4,24 @@ import re
 BREAK_CHOICES = (0, 30, 50, 60, 90)  # minutes of hunting time; 0 = off
 MAX_GOAL = 10**13
 
-_UNITS = (('억', 10**8), ('만', 10**4))
-
 
 def parse_goal(text):
     """'3억', '5000만', '3억 5000만', '1.5억', '3,000,000,00' -> int EXP, or None when invalid."""
     s = re.sub(r'[\s,]', '', str(text or ''))
     if not s:
         return None
-    if re.fullmatch(r'\d+', s):
-        value = int(s)
-    else:
-        m = re.fullmatch(r'(?:(\d+(?:\.\d+)?)억)?(?:(\d+(?:\.\d+)?)만)?(\d+)?', s)
-        if not m or not any(m.groups()):
-            return None
-        eok, man, rest = m.groups()
-        value = round(float(eok or 0) * 10**8 + float(man or 0) * 10**4 + int(rest or 0))
+    # The optional unit groups also cover an unadorned integer. Keep the
+    # integer path exact and treat oversized pasted numbers as invalid input.
+    m = re.fullmatch(r'(?:(\d+(?:\.\d+)?)억)?(?:(\d+(?:\.\d+)?)만)?(\d+)?', s)
+    if not m:
+        return None
+    eok, man, rest = m.groups()
+    try:
+        value = int(rest or 0)
+        if eok or man:
+            value = round(float(eok or 0) * 10**8 + float(man or 0) * 10**4 + value)
+    except (ValueError, OverflowError):
+        return None
     return value if 0 < value <= MAX_GOAL else None
 
 

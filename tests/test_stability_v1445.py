@@ -12,6 +12,7 @@ from PIL import Image
 
 import auto_hud
 import tracker
+from tests.worker_case import read_worker_event
 
 
 class FastTierDecreaseGuardTests(unittest.TestCase):
@@ -29,14 +30,6 @@ class FastTierDecreaseGuardTests(unittest.TestCase):
         self.assertFalse(reused)
 
     def test_worker_rechecks_apparent_decrease_with_medium_tier_instead_of_blocking(self):
-        class Stop:
-            done = False
-            def is_set(self): return self.done
-            def wait(self, delay):
-                if delay == .15: return False
-                self.done = True
-                return True
-
         session = tracker.Session(level=162)
         for t, v in ((0.0, (226000000, 80.91)), (1.0, (226000000, 80.91)), (2.0, (226519981, 81.09))):
             session.accept(v, t, corroborated=True, baseline_verified=True)
@@ -53,19 +46,7 @@ class FastTierDecreaseGuardTests(unittest.TestCase):
             medium_calls.append(1)
             return SimpleNamespace(txts=('226519981[81.09%]',), scores=(0.98,))
 
-        image = Image.new('RGB', (180, 27), '#404040')
-        image.putpixel((2, 2), (255, 255, 255))
-        fake = SimpleNamespace(
-            running=True, generation=1, region={'left': 0, 'top': 0, 'width': 180, 'height': 27},
-            engine=tracker.TwoTierOcr(medium, fast),
-            stop=Stop(), events=queue.Queue(), scan_seconds=0, target_seconds=1, session=session,
-        )
-        process = SimpleNamespace(nice=lambda value: None, cpu_times=lambda: (0, 0))
-        with tempfile.TemporaryDirectory() as tmp, patch.object(tracker, 'BASE', Path(tmp)), \
-                patch('psutil.Process', return_value=process), patch('psutil.cpu_percent', return_value=0), \
-                patch.object(tracker, 'capture_image', return_value=image):
-            tracker.App.worker(fake)
-            event = fake.events.get_nowait()
+        event = read_worker_event(session, medium, fast)
         self.assertGreaterEqual(len(fast_calls), 2)
         self.assertGreaterEqual(len(medium_calls), 2)
         # Re-verified via medium tier -> reports true 226519981, NOT the false decrease 226519931!

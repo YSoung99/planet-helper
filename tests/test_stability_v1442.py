@@ -23,30 +23,13 @@ import records_backup
 import segments
 import tracker
 from mac_app import Controller
+from tests.controller_case import QtCase
 
 
-class Phase1CriticalBugTests(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        cls.app = QApplication.instance() or QApplication([])
-
-    def _make_controller(self, tmp):
-        c = Controller(self.app, start_worker=False, restore=False)
-        c.timer.stop()
-        return c
-
-    def _cleanup_controller(self, c):
-        c.key_repeat.shutdown()
-        c.start_captures.close()
-        c._shutdown_probes()
-        c.window.hide()
-        c.window.deleteLater()
-        self.app.processEvents()
-
+class Phase1CriticalBugTests(QtCase):
     def test_p1_1_ended_session_meso_marks_survive_next_start_and_do_not_repush_cloud(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(tracker, 'BASE', Path(tmp)):
-            c = self._make_controller(tmp)
-            try:
+            with self.controller() as c:
                 c.cloud_remote = 'gdrive:planet-helper'
                 c.running = True
                 c.session = tracker.Session(level=170)
@@ -66,13 +49,10 @@ class Phase1CriticalBugTests(unittest.TestCase):
                     self.assertEqual(push.call_count, 1)  # never re-pushes an already-ended session
                 saved = json.loads((Path(tmp) / 'records' / f'{sid}.json').read_text(encoding='utf-8'))
                 self.assertEqual(saved['meso']['marked'], [0])
-            finally:
-                self._cleanup_controller(c)
 
     def test_p1_2_choose_character_while_stopped_does_not_overwrite_ended_record(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(tracker, 'BASE', Path(tmp)):
-            c = self._make_controller(tmp)
-            try:
+            with self.controller() as c:
                 c.current_character = '본캐'
                 c.running = True
                 c.session = tracker.Session(level=170)
@@ -85,8 +65,6 @@ class Phase1CriticalBugTests(unittest.TestCase):
                 self.assertEqual(c.current_character, '부캐')
                 saved = json.loads((Path(tmp) / 'records' / f'{sid}.json').read_text(encoding='utf-8'))
                 self.assertEqual(saved.get('character_assigned'), '본캐')
-            finally:
-                self._cleanup_controller(c)
 
     def test_p1_3_load_saved_session_preserves_metadata_when_json_and_csv_rows_drift(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(tracker, 'BASE', Path(tmp)):
@@ -210,8 +188,7 @@ class Phase1CriticalBugTests(unittest.TestCase):
             # Batched JEV call + BUFF_ACTIVE_TTL cap
             with patch.object(tracker, 'BASE', root):
                 exp_buffs.register(root, 'holy_symbol', source)
-                c = self._make_controller(tmp)
-                try:
+                with self.controller() as c:
                     c.jev_enabled = True
                     c.jev_arbiter = jev.Arbiter(lambda: True, cooldown=0, runner=lambda w: w())
                     both_unknown = {'coupon': 'unknown', 'holy_symbol': 'unknown'}
@@ -224,13 +201,10 @@ class Phase1CriticalBugTests(unittest.TestCase):
                     # After 30s TTL, 'active' is no longer smeared across the rest of the 120s bucket!
                     self.assertEqual(res_late['coupon'], 'unknown')
                     self.assertEqual(res_late['holy_symbol'], 'inactive')
-                finally:
-                    self._cleanup_controller(c)
 
     def test_p0_jev2_meso_change_uses_exact_change_frame_not_latest(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(tracker, 'BASE', Path(tmp)):
-            c = self._make_controller(tmp)
-            try:
+            with self.controller() as c:
                 c.jev_enabled = True
                 c.running = True
                 c.jev_arbiter = jev.Arbiter(lambda: True, cooldown=0, runner=lambda w: w())
@@ -255,8 +229,6 @@ class Phase1CriticalBugTests(unittest.TestCase):
                 for r, g, b in seen:
                     self.assertGreater(r, 180)
                     self.assertLess(b, 60)
-            finally:
-                self._cleanup_controller(c)
 
 
 class Phase2OptimizationAndStressTests(unittest.TestCase):

@@ -332,15 +332,9 @@ def store_key(key):
 
 def parse_pick(reply, names):
     """Return the chosen name when JEV is at least JEV_MIN sure of it, else None."""
-    try:
-        answer = next(a for a in reply['answers'] if a.get('name') == 'map')
-        best = max(answer['probabilities'], key=lambda entry: entry['probability'])
-    except (KeyError, TypeError, ValueError, StopIteration):
-        return None
-    value = str(best.get('value'))
-    if best['probability'] < JEV_MIN or not value.isdigit() or int(value) >= len(names):
-        return None
-    return names[int(value)]
+    import jev
+    choices = {str(i): name for i, name in enumerate(names)}
+    return choices.get(jev.best(reply, 'map', choices, minimum=JEV_MIN))
 
 
 def jev_pick(picture, names, *, on_request=None):

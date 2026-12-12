@@ -38,3 +38,6 @@ __pycache__/
 !/tests/fixtures/new-lv168-1756x988.png
 /native/KeyRepeatHelper
 /native/ocr-rust/target/
+
+# Swift test adapter is generated from the production engine.
+/native/tests/adapter/
