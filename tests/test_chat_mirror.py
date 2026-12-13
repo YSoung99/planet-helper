@@ -40,6 +40,22 @@ def scene():
 
 
 class ChatFilter(unittest.TestCase):
+    def test_alliance_green_and_guild_friend_shades(self):
+        for channel, colors in [('연합', ['bafd8e', 'b0fa7d']),
+                                ('길드', ['c084ff', '9966cc', 'c080f0', 'cc66ff']),
+                                ('친구', ['ff9900', 'ffa500', 'ffbb55', 'e88d31'])]:
+            for color in colors:
+                with self.subTest(color=color):
+                    line = chat.read_line(strip(color))
+                    self.assertIsNotNone(line)
+                    self.assertEqual(chat.History.channel(line.color, chat.DEFAULTS), chat.CHANNELS.index(channel))
+        custom = list(chat.DEFAULTS)
+        custom[chat.GUILD] = 'ff4499'
+        self.assertIsNone(chat.History.channel('9966cc', custom))
+        self.assertEqual(chat.History.channel('ff4499', custom), chat.GUILD)
+        for color in chat.NOTICES:
+            self.assertIsNone(chat.History.channel(color, chat.DEFAULTS))
+
     def test_banners_and_notice_text_are_rejected_even_with_white_badges(self):
         for color in chat.NOTICES:
             self.assertIsNone(chat.read_line(strip(color)))

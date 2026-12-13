@@ -321,7 +321,7 @@ class SourceRectCaptureTests(unittest.TestCase):
             SCScreenshotManager=SimpleNamespace(captureImageWithFilter_configuration_completionHandler_=capture_img),
         )
 
-        with patch.dict(sys.modules, {'objc': fake_objc, 'Quartz': fake_quartz, 'AppKit': fake_appkit, 'ScreenCaptureKit': fake_sck}):
+        with patch.dict(sys.modules, {'PySide6.QtGui': None, 'objc': fake_objc, 'Quartz': fake_quartz, 'AppKit': fake_appkit, 'ScreenCaptureKit': fake_sck}):
             got = cap.snapshot(roi=roi, include_full=False)
             self.assertEqual(got.size, (cw, ch))
             self.assertEqual(len(used_configs), 1)

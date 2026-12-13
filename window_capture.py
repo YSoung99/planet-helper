@@ -248,6 +248,11 @@ class WindowCapture:
         return cfg
 
     def snapshot(self, roi=None, legacy_region=None, include_full=False):
+        # AppKit isn't initialized by Qt's offscreen plugin. Constructing an
+        # SCContentFilter there can abort the entire process inside CoreGraphics.
+        qt = sys.modules.get('PySide6.QtGui')
+        if qt and qt.QGuiApplication.instance() and qt.QGuiApplication.platformName() in ('offscreen', 'minimal'):
+            raise RuntimeError('게임 화면 캡처에는 macOS 화면 모드가 필요합니다.')
         import objc
         import Quartz  # Register CGImageRef bridging before ScreenCaptureKit callbacks.
         from AppKit import NSBitmapImageRep, NSBitmapImageFileTypePNG

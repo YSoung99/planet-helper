@@ -59,6 +59,14 @@ class VersionedNameTests(unittest.TestCase):
 
 
 class SwapScriptTests(unittest.TestCase):
+    def test_offscreen_capture_stops_before_calling_native_frameworks(self):
+        import window_capture
+        gui = mock.Mock()
+        gui.QGuiApplication.platformName.return_value = 'offscreen'
+        with mock.patch.dict(sys.modules, {'PySide6.QtGui': gui}):
+            with self.assertRaisesRegex(RuntimeError, 'macOS'):
+                window_capture.WindowCapture().snapshot()
+
     def run_swap(self, root, target, candidate_ok=True, dock=None):
         app = make_app(root, '플래닛 도우미 자동인식 시험용.app', '1.4.9')
         stage = root / 'stage'
@@ -68,7 +76,7 @@ class SwapScriptTests(unittest.TestCase):
         # "open" is replaced so the test never launches anything.
         log = root / 'opened.txt'
         script = SWAP.read_text().replace('/usr/bin/open -n --env "PLANET_EXP_DATA_DIR=$data"',
-                                          f'echo >> "{log}"')
+                                          f'test -z "${{QT_QPA_PLATFORM-}}" || exit 91; echo >> "{log}"')
         # The real Dock is never touched: a plist file stands in for its preferences.
         dock = dock or root / 'dock.plist'
         script = script.replace('com.apple.dock', f'"{dock}"').replace('/usr/bin/killall Dock', 'true')

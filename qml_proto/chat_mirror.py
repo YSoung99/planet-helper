@@ -1,5 +1,6 @@
 """Local, in-memory chat strips from the game's lower-left corner."""
 import base64
+from colorsys import rgb_to_hsv
 from collections import deque
 from dataclasses import dataclass
 from io import BytesIO
@@ -13,7 +14,9 @@ from PySide6.QtCore import QObject, Signal, Slot, Property
 
 # Seeds, not channel IDs. Different game palettes can be taught from a sample.
 CHANNELS = ('일반', '길드', '연합', '친구', '귓속말', '파티', '원정대')
-DEFAULTS = ('ffffff', 'ff99ff', 'b0fa7d', 'ffcc77', '00ff00', '80ffff', 'ff9999')
+# Alliance sampled from the game. Guild and friend colors are approximate.
+DEFAULTS = ('ffffff', 'c084ff', 'bafd8e', 'ffa037', '00ff00', '80ffff', 'ff9999')
+GUILD, FRIEND = CHANNELS.index('길드'), CHANNELS.index('친구')
 NOTICES = ('74c3fc', '80cafa', 'ffff54', 'fffd39')
 LIMIT = 60
 
@@ -44,6 +47,17 @@ def locate(image):
 
 def rgb(hexcode):
     return tuple(bytes.fromhex(hexcode))
+
+
+def palette_hint(pixel):
+    """Only broaden the two uncalibrated colors, never the notice yellows."""
+    hue, saturation, value = rgb_to_hsv(*(v/255 for v in pixel))
+    if value >= .76 and saturation >= .24:
+        if 255 <= hue*360 <= 300:
+            return GUILD
+        if 22 <= hue*360 <= 42 and saturation >= .50:
+            return FRIEND
+    return None
 
 
 def distance(a, b):
@@ -88,7 +102,12 @@ def read_line(row):
         return
     # Vote on the dominant bright glyph color near the start of the line.
     head = a[h//9:h-h//9, :min(w, 14*h):2]
-    pixels = head[head.max(axis=2) >= 232]
+    # Dim violet text may have no component above 232. Avoid collecting
+    # arbitrary midtones in the moving game background.
+    r0, g0, b0 = head.astype(np.int16).transpose(2, 0, 1)
+    violet = (b0 >= 194) & (b0 >= r0) & (r0 > g0+10) & (b0 > g0+45)
+    orange = (r0 >= 194) & (r0 > g0+28) & (g0 > b0+32)
+    pixels = head[(head.max(axis=2) >= 232) | violet | orange]
     if len(pixels) < h:
         return
     colors = pixels.astype(np.uint32) @ np.array([65536, 256, 1], dtype=np.uint32)
@@ -136,7 +155,12 @@ class History:
     @staticmethod
     def channel(color, colors):
         d, index = min((distance(rgb(color), rgb(c)), i) for i, c in enumerate(colors))
-        return index if d <= 32 else None
+        if d <= 32:
+            return index
+        hint = palette_hint(rgb(color))
+        if hint is not None and colors[hint] == DEFAULTS[hint]:
+            return hint
+        return None
 
     def refilter(self, colors, enabled):
         kept = deque(maxlen=LIMIT)

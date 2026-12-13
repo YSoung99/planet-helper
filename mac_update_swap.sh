@@ -11,6 +11,7 @@ data=$6
 target=${7:-$app}
 
 restart() {
+    unset QT_QPA_PLATFORM QT_QUICK_BACKEND QT_SCALE_FACTOR
     /usr/bin/open -n --env "PLANET_EXP_DATA_DIR=$data" "$1"
 }
 
