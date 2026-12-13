@@ -151,7 +151,12 @@ class QmlHudStaleTests(unittest.TestCase):
             area = win.screen().availableGeometry()
             original_height = win.height()
             win.setPosition(area.left(), area.bottom() - original_height + 1)
-            model.set(mesoPrompt="분류 대기")
+            model.set(
+                mesoPrompt="분류 대기",
+                potionCards=[
+                    {"name": "HP 물약", "icon": "", "count": "1,240", "detail": "사용 33개", "low": False},
+                ],
+            )
             wait = QElapsedTimer()
             wait.start()
             while wait.elapsed() < 1000:
