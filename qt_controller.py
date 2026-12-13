@@ -504,6 +504,7 @@ class SharedController(MenuAndSettingsMixin, MesoAndProbesMixin, JevMixin, MapSe
         self.character_recheck_at = 0.0
         self.nickname_sample = None
         config, warning = tracker.load_settings(tracker.BASE/'settings.json') if restore else ({}, None)
+        self.wide = config.get("wide", False)
         self.auto_hud = config.get('auto_hud', True)
         self.recent_recording = config.get('recent_recording', True)
         self.burning = config.get('burning', False)
@@ -1626,7 +1627,7 @@ class SharedController(MenuAndSettingsMixin, MesoAndProbesMixin, JevMixin, MapSe
         _set_tooltip(self.recent_button, tip)
 
     def window_settings(self):
-        return {'position': [self.window.x(), self.window.y()], 'compact': self.compact}
+        return {'position': [self.window.x(), self.window.y()], 'compact': self.compact, **({'wide': True} if getattr(self, 'wide', False) else {})}
 
     def save_config(self):
         try:

@@ -2,7 +2,7 @@ import QtQuick
 import QtQuick.Controls.Basic
 import QtQuick.Layouts
 
-Column {
+Item {
     id: view
     signal openChat()
     readonly property var chatState: hud.chat ? hud.chat.state : null
@@ -16,7 +16,9 @@ Column {
     readonly property real actionY: actions.y
     readonly property color meso: hud.skin.meso
     readonly property bool stale: hud.staleAge > 0
-    spacing: 8
+    property bool wide: false
+    readonly property real leftWidth: wide ? Math.round((width - 8) / 2) : width
+    implicitHeight: Math.max(actions.y + actions.implicitHeight, details.y + details.height)
 
     component Panel: Rectangle {
         radius: 16
@@ -96,7 +98,8 @@ Column {
     }
 
     Panel {
-        width: parent.width
+        id: metrics
+        width: view.leftWidth
         height: 114
 
         RowLayout {
@@ -168,7 +171,9 @@ Column {
     }
 
     ChipRow {
-        width: parent.width
+        id: chipsRow
+        y: metrics.height + 8
+        width: view.leftWidth
         chips: [
             { key: "", text: hud.statusText, detail: hud.statusDetail || hud.statusText,
               tone: hud.statusTone, priority: 0, maximumWidth: width * 0.55, show: true },
@@ -184,8 +189,11 @@ Column {
     }
 
     RowLayout {
-        width: parent.width
-        height: Math.max(view.readingChat ? 182 : hud.chat ? 141 : 118, 118 + (hud.potionCards.length ? 5 + Math.ceil(hud.potionCards.length / 2) * 39 : 0))
+        id: details
+        x: view.wide ? view.leftWidth + 8 : 0
+        y: view.wide ? 0 : chipsRow.y + chipsRow.height + 8
+        width: parent.width - x
+        height: Math.max(view.wide ? 186 : 0, view.readingChat ? 182 : hud.chat ? 141 : 118, 118 + (hud.potionCards.length ? 5 + Math.ceil(hud.potionCards.length / 2) * 39 : 0))
         spacing: 8
 
         Panel {
@@ -403,33 +411,40 @@ Column {
 
     Flow {
         id: actions
+        y: view.wide ? chipsRow.y + chipsRow.height + 8 : details.y + details.height + 8
         width: view.actionWidth
         spacing: 6
         PillButton {
+            horizontalPadding: 8
             objectName: "detailedMeasure"
             label: hud.running ? "측정 정지" : "측정 시작"
             primary: true
             onClicked: hud.toggleRunning()
         }
         PillButton {
+            horizontalPadding: 8
             label: "새 측정"; enabled: hud.live
             onClicked: hud.resetMeasurement()
         }
         PillButton {
+            horizontalPadding: 8
             label: "최근 5분 포함"; dim: !enabled; enabled: hud.live && hud.recentAvailable
             onClicked: hud.includeRecent()
         }
         PillButton {
+            horizontalPadding: 8
             label: hud.preferences.repeatEnabled ? "연타 끄기" : "연타 켜기"
             enabled: hud.live && hud.preferences.repeatReady
             detail: hud.preferences.repeatStatus
             onClicked: hud.changePreference("repeat", !hud.preferences.repeatEnabled)
         }
         PillButton {
+            horizontalPadding: 8
             label: "연타 설정"; enabled: hud.live
             onClicked: hud.openUtility("repeatSettings", Window.window)
         }
         PillButton {
+            horizontalPadding: 8
             objectName: "classifyMeso"
             label: "메소 변동 분류"
             visible: hud.mesoPrompt !== ""

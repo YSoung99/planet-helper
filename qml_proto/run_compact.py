@@ -457,7 +457,10 @@ def show_hud(app, model, args):
     engine.rootContext().setContextProperty('hud', model)
     engine.rootContext().setContextProperty('variant', args.variant or 'rail')
     saved = model.backend.window_state() if model.backend is not None else {}
-    engine.setInitialProperties({'compact': args.compact or args.variant is not None or saved.get('compact', False)})
+    engine.setInitialProperties({
+        'wide': saved.get('wide', False),
+        'compact': args.compact or args.variant is not None or saved.get('compact', False),
+    })
     engine.load(QUrl.fromLocalFile(str(HERE / 'CompactHud.qml')))
     if not engine.rootObjects():
         return 1
@@ -465,6 +468,27 @@ def show_hud(app, model, args):
     if not args.shot:
         x, y = (int(v) for v in args.pos.split(',')) if args.pos else saved.get('position') or (40, 60)
         win.setPosition(x, y)
+        def fit_width(*_):
+            screen = win.screen()
+            if screen:
+                win.setProperty('wideWidth', min(1200, screen.availableGeometry().width()))
+
+        fit_width()
+        win.screenChanged.connect(fit_width)
+        previous_position = None
+
+        def place_wide():
+            nonlocal previous_position
+            if win.property('horizontal'):
+                previous_position = win.position()
+                area = win.screen().availableGeometry()
+                win.setPosition(area.left() + (area.width() - win.width()) // 2,
+                                area.bottom() + 1 - win.height())
+            elif previous_position is not None:
+                win.setPosition(previous_position)
+            keep_window_on_screen(app, win)
+
+        win.toggleWide.connect(place_wide)
         keep_window_on_screen(app, win)
         resize_timer = QTimer(win)
         resize_timer.setSingleShot(True)

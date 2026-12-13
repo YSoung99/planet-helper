@@ -160,7 +160,8 @@ class LiveHud:
         if (not isinstance(position, list) or len(position) != 2
                 or any(type(value) is not int or abs(value) > 100_000 for value in position)):
             position = None
-        return {'position': position, 'compact': data.get('compact') is True}
+        return {'position': position, 'compact': data.get('compact') is True,
+                **({'wide': True} if data.get('wide') is True else {})}
 
     def window_state(self):
         return self._saved_window
@@ -171,7 +172,7 @@ class LiveHud:
         self.position_timer.setSingleShot(True)
         self.position_timer.setInterval(350)
         self.position_timer.timeout.connect(self.save_window)
-        for signal in (window.xChanged, window.yChanged, window.compactChanged):
+        for signal in (window.xChanged, window.yChanged, window.compactChanged, window.wideChanged):
             signal.connect(self.schedule_window_save)
         self.schedule_window_save()
         self.hud.preferencesChanged.connect(self.schedule_native_window)
@@ -185,6 +186,7 @@ class LiveHud:
         if not self.closed:
             self.controller.hud_state = {
                 'position': [self.window.x(), self.window.y()], 'compact': self.window.property('compact'),
+                **({'wide': True} if self.window.property('wide') else {}),
             }
             self.position_timer.start()
 

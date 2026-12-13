@@ -6,9 +6,13 @@ Window {
     id: win
     readonly property bool rail: variant === "rail"
     property bool compact: false
-    width: compact ? (rail ? 334 : 340) : 640
+    property bool wide: false
+    property int wideWidth: 1200
+    readonly property bool horizontal: wide && rail && !compact && wideWidth >= 1100
+    signal toggleWide()
+    width: horizontal ? wideWidth : compact ? (rail ? 334 : 340) : 640
     height: compact ? (rail ? 176 : 232) + paceHeight + Math.max(0, (compactView.item ? compactView.item.actionsImplicitHeight : 0) - (rail ? 26 : 30))
-                    : Math.max(332, cy + (detailedView.item ? detailedView.item.implicitHeight : 0) + 10)
+                    : Math.max(horizontal ? 206 : 332, cy + (detailedView.item ? detailedView.item.implicitHeight : 0) + 10)
     visible: true
     color: "transparent"
     title: "플래닛 도우미"
@@ -36,7 +40,9 @@ Window {
     readonly property real compactCardHeight: (rail ? 84 : 104) + paceHeight
     readonly property real compactChipY: cy + compactCardHeight + (rail ? 5 : 8)
     readonly property real compactFooterY: compactChipY + 26 + (rail ? 4 : 8)
-    readonly property real modeButtonSpace: rail ? modeButton.width + (narrow ? 4 : 6) : 0
+    readonly property real leftWidth: horizontal ? Math.round((cw - 8) / 2) : cw
+    readonly property real modeButtonSpace: rail ? modeButton.width + (narrow ? 4 : 6)
+        + (wideButton.visible ? wideButton.width + 6 : 0) : 0
 
     // ---- glass shell (mockup .ph: radius 22, rgba(10,11,14,.80), 1px border, top highlight)
     Rectangle {
@@ -83,7 +89,8 @@ Window {
         active: !win.compact
         sourceComponent: DetailedHud {
             onOpenChat: hud.presentPanel(chatPanel, win)
-            actionWidth: Math.max(0, win.cw - win.modeButtonSpace)
+            wide: win.horizontal
+            actionWidth: Math.max(0, win.leftWidth - win.modeButtonSpace)
             fg: win.fg
             sub: win.sub
             acc: win.acc
@@ -266,12 +273,28 @@ Window {
         }
     }
 
+    PillButton {
+        id: wideButton
+        objectName: "wideMode"
+        visible: win.rail && !win.compact && win.wideWidth >= 1100
+        x: modeButton.x - width - 6
+        y: modeButton.y
+        z: 1
+        label: win.horizontal ? "기본" : "가로"
+        detail: win.horizontal ? "기본 배치로 돌아가기" : "화면 아래에 가로로 배치"
+        horizontalPadding: 10
+        onClicked: {
+            win.wide = !win.wide
+            win.toggleWide()
+        }
+    }
+
     ViewModeButton {
         id: modeButton
         objectName: "displayMode"
         visible: win.rail
         compact: win.compact
-        x: win.cx + win.cw - width
+        x: win.cx + win.leftWidth - width
         y: win.compact ? win.compactFooterY : win.cy + (detailedView.item ? detailedView.item.actionY : 0)
         z: 1
         onClicked: win.compact = !win.compact

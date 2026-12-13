@@ -102,6 +102,38 @@ class QmlHudStaleTests(unittest.TestCase):
                 finally:
                     del win, engine
 
+    def test_wide_layout_keeps_details_and_survives_folding(self):
+        engine, win, model = self._load()
+        model.set(mesoRate="시간당 +180만")
+        initial = win.size()
+        for width in (1200, 1100):
+            win.setProperty('wideWidth', width)
+            _find(win, 'wideMode').clicked.emit()
+            self.app.processEvents()
+            self.assertEqual(win.width(), width)
+            self.assertLessEqual(win.height(), 206 if width == 1200 else 242)
+            self.assertLess(win.height(), initial.height())
+            for name in ('detailedMinuteGain', 'detailedThreeMinuteAverage', 'detailedMesoRate'):
+                item = _find(win, name)
+                self.assertTrue(item.isVisible(), (name, width))
+                self.assertGreater(item.mapToScene(QPointF()).x(), width / 2)
+            _find(win, 'displayMode').clicked.emit()
+            self.assertFalse(_find(win, 'wideMode').isVisible())
+            self.assertEqual(win.width(), 334)
+            QTest.qWait(10)
+            _find(win, 'displayMode').clicked.emit()
+            self.assertEqual(win.width(), width)
+            model.set(mesoPrompt='분류 대기')
+            action = _find(win, 'classifyMeso')
+            action.parentItem().forceLayout()
+            self.app.processEvents()
+            self.assertLessEqual(action.mapToScene(QPointF(action.width(), action.height())).y(), win.height())
+            model.set(mesoPrompt='')
+            _find(win, 'wideMode').clicked.emit()
+            self.app.processEvents()
+            self.assertEqual(win.size(), initial)
+        del win, engine
+
     def test_detailed_footer_growth_keeps_window_on_screen(self):
         from run_compact import show_hud
 
