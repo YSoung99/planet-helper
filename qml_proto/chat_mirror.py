@@ -21,13 +21,20 @@ NOTICES = ('74c3fc', '80cafa', 'ffff54', 'fffd39')
 LIMIT = 60
 
 
+def _rgb_array(image):
+    if isinstance(image, np.ndarray):
+        return image
+    return np.asarray(image if image.mode == 'RGB' else image.convert('RGB'))
+
+
 def locate(image):
     """Find the white input field and scale. Positions are relative to the bottom edge."""
-    w, h = image.size
+    arr = _rgb_array(image)
+    h, w = arr.shape[:2]
     if w < 140 or h < 75:
         return
     # Sample inside the editable portion, away from the recipient and scrollbar.
-    strip = np.asarray(image.crop((w//4, 0, w//2, h)).convert('RGB'))[:, ::4]
+    strip = arr[:, w//4:w//2:4]
     white = (strip.min(axis=2) >= 220).mean(axis=1) > .78
     edges = np.flatnonzero(np.diff(white, prepend=False, append=False))
     for start, end in reversed(edges.reshape(-1, 2)):
@@ -35,7 +42,7 @@ def locate(image):
         if not .22 * dist <= end - start <= .49 * dist or dist < 36:
             continue
         # New blue recipient button and old gray button have different row pitches.
-        button = np.asarray(image.crop((int(dist*.08), int(start), int(dist*.97), int(end))).convert('RGB'))
+        button = arr[int(start):int(end), int(dist*.08):int(dist*.97)]
         blue = (button[:, :, 2].astype(int) - button[:, :, 0] > 35).mean() > .22
         pitch = dist * (.237 if blue else .268)
         bottom = start - (.33 if blue else .475)*pitch
@@ -64,6 +71,15 @@ def distance(a, b):
     return max(abs(x-y) for x, y in zip(a, b))
 
 
+def _dilate1(mask):
+    padded = np.pad(mask, 1, mode='constant', constant_values=False)
+    return (
+        padded[:-2, :-2] | padded[:-2, 1:-1] | padded[:-2, 2:] |
+        padded[1:-1, :-2] | padded[1:-1, 1:-1] | padded[1:-1, 2:] |
+        padded[2:, :-2] | padded[2:, 1:-1] | padded[2:, 2:]
+    )
+
+
 @dataclass(eq=False)
 class Line:
     color: str
@@ -71,16 +87,64 @@ class Line:
     alpha: np.ndarray | None = None
 
     def matches(self, other):
-        if not other or self.color != other.color:
+        if not other or distance(rgb(self.color), rgb(other.color)) > 20:
             return False
-        # Align moving rows on their actual ink, allowing for rounding at Retina scale.
+        # Align moving rows by integer translation instead of resizing, so a 1-2px
+        # crop jitter at the text edge never shifts the whole line out of phase.
         a, b = self.ink, other.ink
-        if abs(a.shape[1]-b.shape[1]) > 3 or abs(a.shape[0]-b.shape[0]) > 2:
+        ha, wa = a.shape
+        hb, wb = b.shape
+        min_h = min(ha, hb)
+        if abs(ha - hb) > max(3, min_h // 5) or abs(wa - wb) > max(4, min_h // 3):
             return False
         if a.shape == b.shape and np.array_equal(a, b):
             return True
-        resized = np.asarray(Image.fromarray(b).resize((a.shape[1], a.shape[0]), Image.Resampling.NEAREST))
-        return np.count_nonzero(a ^ resized) <= .14 * np.count_nonzero(a | resized)
+        cnt_a = int(np.count_nonzero(a))
+        cnt_b = int(np.count_nonzero(b))
+        total = cnt_a + cnt_b
+        if total == 0:
+            return True
+        dy_lo = max(-3, min(0, ha - hb) - 1)
+        dy_hi = min(3, max(0, ha - hb) + 1)
+        dx_lo = max(-6, min(0, wa - wb) - 2)
+        dx_hi = min(6, max(0, wa - wb) + 2)
+        # Try likely edge-crop offsets first before scanning the small window.
+        priority = []
+        for dy in (0, ha - hb):
+            for dx in (0, wa - wb):
+                if dy_lo <= dy <= dy_hi and dx_lo <= dx <= dx_hi and (dy, dx) not in priority:
+                    priority.append((dy, dx))
+        shifts = priority + [
+            (dy, dx)
+            for dy in range(dy_lo, dy_hi + 1)
+            for dx in range(dx_lo, dx_hi + 1)
+            if (dy, dx) not in priority
+        ]
+        candidates = []
+        for dy, dx in shifts:
+            y0a, y0b = max(0, dy), max(0, -dy)
+            x0a, x0b = max(0, dx), max(0, -dx)
+            h = min(ha - y0a, hb - y0b)
+            w = min(wa - x0a, wb - x0b)
+            if h <= 0 or w <= 0:
+                continue
+            inter = int(np.count_nonzero(a[y0a:y0a+h, x0a:x0a+w] & b[y0b:y0b+h, x0b:x0b+w]))
+            strict_err = 1.0 - inter / max(1, total - inter)
+            if strict_err <= .16:
+                return True
+            if strict_err <= .28:
+                candidates.append((strict_err, dy, dx, y0a, y0b, x0a, x0b, h, w))
+        if not candidates:
+            return False
+        da, db = _dilate1(a), _dilate1(b)
+        for _, _, _, y0a, y0b, x0a, x0b, h, w in sorted(candidates)[:6]:
+            pa = a[y0a:y0a+h, x0a:x0a+w]
+            pb = b[y0b:y0b+h, x0b:x0b+w]
+            cov_a = int(np.count_nonzero(pa & db[y0b:y0b+h, x0b:x0b+w]))
+            cov_b = int(np.count_nonzero(pb & da[y0a:y0a+h, x0a:x0a+w]))
+            if ((cnt_a - cov_a) + (cnt_b - cov_b)) / total <= .03:
+                return True
+        return False
 
     def url(self):
         img = Image.new('RGB', (self.ink.shape[1]+6, self.ink.shape[0]+6), '#101419')
@@ -92,7 +156,7 @@ class Line:
 
 def read_line(row):
     """Reject whole colored broadcast banners before considering white badge lettering."""
-    a = np.asarray(row.convert('RGB'))
+    a = _rgb_array(row)
     h, w = a.shape[:2]
     if h < 8 or w < 5*h:
         return
@@ -140,10 +204,11 @@ def read_line(row):
 
 
 def read_frame(image):
-    boxes = locate(image)
+    arr = _rgb_array(image)
+    boxes = locate(arr)
     if not boxes:
         return None
-    return [read_line(image.crop(box)) for box in boxes]
+    return [read_line(arr[y0:y1, x0:x1]) for x0, y0, x1, y1 in boxes]
 
 
 class History:
@@ -172,18 +237,59 @@ class History:
 
     def append(self, frame, colors, enabled):
         # Keep empty slots for filtered broadcasts so repeated messages can scroll.
-        for size in range(min(len(self.previous), len(frame)), -1, -1):
-            if all(a is b or (a is not None and a.matches(b))
-                   for a, b in zip(self.previous[len(self.previous)-size:], frame[:size])):
+        # Priority order (verified by exhaustive 3-slot model checking):
+        # 1. Exact overlap with at least one matching non-None anchor.
+        # 2. Occlusion-tolerant overlap with at least one matching non-None anchor.
+        # 3. Pure-None exact overlap (e.g. broadcast flood [None]*3 -> [None, None, line]).
+        # 4. No overlap (size = 0).
+        prev = self.previous
+        limit = min(len(prev), len(frame))
+        matched = False
+        next_prev = list(frame)
+        new_lines = list(frame)
+        for size in range(limit, 0, -1):
+            pairs = list(zip(prev[len(prev)-size:], frame[:size]))
+            if (any(a is not None and b is not None for a, b in pairs)
+                    and all((a is None and b is None) or (a is not None and a.matches(b)) for a, b in pairs)):
+                matched = True
+                new_lines = list(frame[size:])
                 break
-        self.previous = frame
+        if not matched:
+            for size in range(limit, 0, -1):
+                pairs = list(zip(prev[len(prev)-size:], frame[:size]))
+                anchors = 0
+                ok = True
+                for a, b in pairs:
+                    if a is not None and b is not None:
+                        if not a.matches(b):
+                            ok = False
+                            break
+                        anchors += 1
+                if ok and anchors > 0:
+                    matched = True
+                    next_prev = [b if b is not None else a for a, b in pairs] + list(frame[size:])
+                    # Preserve newly uncovered rows without duplicating rows already in prev.
+                    if size < len(frame):
+                        uncovered = [b for a, b in pairs if a is None and b is not None]
+                        new_lines = uncovered + list(frame[size:])
+                    else:
+                        new_lines = [pairs[-1][1]] if pairs[-1][0] is None and pairs[-1][1] is not None else []
+                    break
+        if not matched:
+            for size in range(limit, 0, -1):
+                pairs = list(zip(prev[len(prev)-size:], frame[:size]))
+                if all(a is None and b is None for a, b in pairs):
+                    matched = True
+                    new_lines = list(frame[size:])
+                    break
+        self.previous = next_prev
         changed = False
-        for line in frame[size:]:
+        for line in new_lines:
             if line is None:
                 continue
             index = self.channel(line.color, colors)
             uri = line.url()
-            if line.color not in self.samples:
+            if not any(distance(rgb(line.color), rgb(known)) <= 16 for known in self.samples):
                 if len(self.samples) >= 10:
                     self.samples.pop(next(iter(self.samples)))
                 self.samples[line.color] = uri
@@ -285,6 +391,7 @@ class ChatMirror(QObject):
 
     def capture(self, token, stop):
         client = roi = None
+        last_sig = last_frame = last_source = None
         try:
             while not stop.is_set():
                 start = time.monotonic()
@@ -296,12 +403,20 @@ class ChatMirror(QObject):
                         w, h = image.info['content_points']
                         roi = dict(left=0, top=.70, width=.66, height=.30, reference_aspect=w/h)
                         image = image.crop((0, int(image.height*.70), round(image.width*.66), image.height))
-                    frame = read_frame(image)
                     source = image.info.get('window_id')
+                    arr = _rgb_array(image)
+                    # Stationary chat fast-path: skip full locate+read_line when the cropped pixels are unchanged.
+                    sig = (arr.shape, arr[::4, ::8].tobytes())
+                    if source == last_source and last_sig is not None and sig == last_sig and last_frame is not None:
+                        frame = last_frame
+                    else:
+                        frame = read_frame(arr)
+                        last_sig, last_frame, last_source = sig, frame, source
                     message = '채팅' if frame is not None else '채팅창 찾는 중'
-                    del image
+                    del image, arr
                 except Exception:
                     roi = frame = source = None
+                    last_sig = last_frame = last_source = None
                     message = '게임 창 대기'
                 if stop.is_set():
                     break

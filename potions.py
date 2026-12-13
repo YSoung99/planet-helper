@@ -332,11 +332,26 @@ def _dark_mask(frame, box):
     return (gray <= 40).astype(np.float32)
 
 
+@lru_cache(maxsize=64)
+def _grid_sparse_ops(pitch):
+    """2D Abel-summation corner table for O(1)-per-corner integral-image correlation."""
+    import numpy as np
+
+    template, _, _, _ = _grid_template(pitch)
+    th, tw = template.shape
+    pad = np.zeros((th + 2, tw + 2), dtype=np.float64)
+    pad[1:th + 1, 1:tw + 1] = template
+    coeff = pad[:-1, :-1] - pad[:-1, 1:] - pad[1:, :-1] + pad[1:, 1:]
+    ys, xs = np.nonzero(np.abs(coeff) > 1e-12)
+    return th, tw, tuple(zip(ys.tolist(), xs.tolist(), coeff[ys, xs].astype(np.float32).tolist()))
+
+
 def locate_grid(frame):
     """Find the bottom-right 2x4 quickslot grid; returns (x, y, pitch, cell_w, cell_h, score) or None.
 
     The black outline around every cell is the anchor, so the search works for any window size and for
-    bars that are not flush with the screen edge. Coarse search at half resolution, then a full-res refine.
+    bars that are not flush with the screen edge. Coarse search at half resolution uses sparse
+    integral-image correlation restricted to the valid bottom-right region, then full-res refine.
     """
     import cv2
     import numpy as np
@@ -346,21 +361,26 @@ def locate_grid(frame):
     dark = _dark_mask(frame, (ox, oy, fw, fh))
     step = 2
     small = cv2.resize(dark, None, fx=1 / step, fy=1 / step, interpolation=cv2.INTER_AREA)
+    integral = cv2.integral(small).astype(np.float32)
+    sh, sw = small.shape
+    min_rx_px, min_by_px = fw * 0.80, fh * 0.93
     best = None
     for pitch in range(max(6, int(fh * 0.040) // step), int(fh * 0.075) // step + 1):
-        template = _grid_template(pitch)[0]
-        th, tw = template.shape
-        if th >= small.shape[0] or tw >= small.shape[1]:
+        th, tw, ops = _grid_sparse_ops(pitch)
+        if th >= sh or tw >= sw:
             continue
-        response = cv2.matchTemplate(small, template, cv2.TM_CCORR)
-        # The bar hugs the lower-right corner of the game screen.
-        right_ok = ox + (np.arange(response.shape[1]) + tw) * step >= fw * 0.80
-        bottom_ok = oy + (np.arange(response.shape[0]) + th) * step >= fh * 0.93
-        response[~bottom_ok, :] = -1.0
-        response[:, ~right_ok] = -1.0
+        rh, rw = sh - th + 1, sw - tw + 1
+        x_start = max(0, int(np.ceil((min_rx_px - ox) / step - tw)))
+        y_start = max(0, int(np.ceil((min_by_px - oy) / step - th)))
+        if x_start >= rw or y_start >= rh:
+            continue
+        vrh, vrw = rh - y_start, rw - x_start
+        response = np.zeros((vrh, vrw), dtype=np.float32)
+        for ry, rx, coeff in ops:
+            response += coeff * integral[y_start + ry:y_start + ry + vrh, x_start + rx:x_start + rx + vrw]
         _, value, _, loc = cv2.minMaxLoc(response)
         if best is None or value > best[0]:
-            best = (value, pitch, loc)
+            best = (value, pitch, (loc[0] + x_start, loc[1] + y_start))
     if best is None or best[0] < GRID_MIN_SCORE:
         return None
     _, coarse_pitch, (lx, ly) = best
@@ -613,7 +633,7 @@ class SlotConfirmation:
                 if stamp - self.last_stamp > CONFIRMATION_GAP:
                     self.pending, self.count = None, 0
             self.last_stamp = stamp
-        if value is None:
+        if value is None or value < 0:
             self.pending, self.count = None, 0
             return None
         if value == self.current:
@@ -656,11 +676,11 @@ class LiveSlot:
         if self.last is not None and stamp - self.last > CONFIRMATION_GAP:
             self.pending = None
         self.last = stamp
-        if value is None or value == self.current:
+        if value is None or value < 0 or value == self.current:
             self.pending = None
-            if value is not None:
+            if value is not None and value >= 0:
                 self.accepted = stamp
-            return value
+            return None if (value is not None and value < 0) else value
 
         # The same cached pixels can recur indefinitely. A sudden jump needs
         # subsequent evidence of consumption, not just more copies of that image.

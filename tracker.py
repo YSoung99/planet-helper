@@ -29,7 +29,7 @@ RESOURCES = Path(getattr(sys, '_MEIPASS', Path(__file__).resolve().parent))
 BASE = Path(os.environ.get('PLANET_EXP_DATA_DIR') or (
     Path.home()/'Library'/'Application Support'/'Maple Planet Helper Auto Trial'
     if sys.platform == 'darwin' else Path(__file__).resolve().parent))
-APP_VERSION = '1.4.66'
+APP_VERSION = '1.4.67'
 MAX_BOUNDARY_GAP = 10.0
 BURNING_MAX_LEVEL = 120  # Planet Up & Up grants one bonus level, capped at 120.
 CHART_MINUTES = 12
@@ -1033,9 +1033,6 @@ class Session:
         return max(0, self.hunt_gained_at(hunted)-self.hunt_gained_at(start)), hunted-start
 
     def gap_seconds(self, now):
-        return 0.0
-
-    def idle_until(self, stamp):
         return 0.0
 
     def idle(self, now):

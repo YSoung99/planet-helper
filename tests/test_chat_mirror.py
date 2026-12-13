@@ -91,6 +91,51 @@ class ChatFilter(unittest.TestCase):
             history.append(window, chat.DEFAULTS, [True]*7)
         self.assertEqual([item['channel'] for item in history.items], [i%7 for i in range(42, 102)])
 
+    def test_crop_jitter_color_drift_and_transient_occlusion_never_duplicate(self):
+        import numpy as np
+
+        a = chat.read_line(strip('f19e38', length=16))
+        b = chat.read_line(strip('bafd8e', length=14))
+        c = chat.read_line(strip('ffffff', length=18))
+        d = chat.read_line(strip('c084ff', length=12))
+        self.assertTrue(all((a, b, c, d)))
+
+        # 1px edge crop jitter and slight RGB drift must still match the same line.
+        a_trim_r = chat.Line('f39e38', a.ink[:, :-1].copy())
+        a_trim_l = chat.Line('ef9d38', a.ink[:, 1:].copy())
+        b_pad_bot = chat.Line('bafd8e', np.pad(b.ink, ((0, 1), (0, 0))))
+        self.assertTrue(a.matches(a_trim_r))
+        self.assertTrue(a.matches(a_trim_l))
+        self.assertTrue(b.matches(b_pad_bot))
+        # Distinct content in the same color must not be conflated.
+        c_shorter = chat.read_line(strip('ffffff', length=12))
+        self.assertFalse(c.matches(c_shorter))
+
+        history = chat.History()
+        history.append([a, b, c], chat.DEFAULTS, [True]*7)
+        self.assertEqual(len(history.items), 3)
+        # Edge jitter + color drift on stationary rows must add nothing.
+        self.assertFalse(history.append([a_trim_r, b_pad_bot, c], chat.DEFAULTS, [True]*7))
+        self.assertFalse(history.append([a_trim_l, b, c], chat.DEFAULTS, [True]*7))
+        # Transient occlusion of middle or bottom row and recovery must add nothing.
+        self.assertFalse(history.append([a, None, c], chat.DEFAULTS, [True]*7))
+        self.assertFalse(history.append([a, b, c], chat.DEFAULTS, [True]*7))
+        self.assertFalse(history.append([a, b, None], chat.DEFAULTS, [True]*7))
+        self.assertFalse(history.append([a, b, c], chat.DEFAULTS, [True]*7))
+        # Scrolling with a transiently occluded surviving row adds only the new row.
+        self.assertTrue(history.append([b, None, d], chat.DEFAULTS, [True]*7))
+        self.assertFalse(history.append([b, c, d], chat.DEFAULTS, [True]*7))
+        self.assertEqual(len(history.items), 4)
+        # Repeated identical messages still append normally.
+        self.assertTrue(history.append([c, d, d], chat.DEFAULTS, [True]*7))
+        self.assertEqual(len(history.items), 5)
+
+        # Repeated identical message from [None, None, a] -> [None, a, a].
+        h2 = chat.History()
+        h2.append([None, None, a], chat.DEFAULTS, [True]*7)
+        h2.append([None, a, a], chat.DEFAULTS, [True]*7)
+        self.assertEqual(len(h2.items), 2)
+
 
 class ChatControls(unittest.TestCase):
     @classmethod

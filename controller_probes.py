@@ -826,7 +826,7 @@ class MesoAndProbesMixin:
         if getattr(self, 'buff_alert_pending', False):
             self.buff_alert_pending = False
             if text:
-                self.notify(text, now)
+                self.notify(text, now, beep=False)
         for chip in (self.buff_warn_chip, self.compact_buff_warn_chip):
             if chip.text() != text:
                 chip.setText(text)

@@ -1581,11 +1581,12 @@ class SharedController(MenuAndSettingsMixin, MesoAndProbesMixin, JevMixin, MapSe
                 from display_panel import refit_if_clipped
                 refit_if_clipped(self)
 
-    def notify(self, text, now):
-        """Shared alert path (goal reached, break time, buff expiring): status pill text for a while plus one beep."""
+    def notify(self, text, now, *, beep=True):
+        """Shared alert path (goal reached, break time, buff expiring): status pill text for a while plus optional beep."""
         self.goal_notice = (text, now + GOAL_NOTICE_SECONDS)
         self.status.set(text)
-        QApplication.beep()
+        if beep:
+            QApplication.beep()
 
     def update_goal_alerts(self, now, gained):
         """EXP goal chip and break reminder; per tick this is a few comparisons and one chip text check."""

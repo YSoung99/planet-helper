@@ -15,6 +15,7 @@ TOP = 210 / 1374
 RIGHT_MARGIN = 6 / 1374
 SEARCH = 4 / 1374       # +/- shift tried when locating the row
 BORDER_MIN = .30        # share of dark outline pixels that marks a cell as an icon
+INNER_STD_MIN = 15.0    # uniform dark game background lacks icon detail
 
 # Digit area inside a cell (fractions of the icon): lower-left, where the countdown is drawn.
 DIGIT_BOX = (.04, .50, .80, .96)
@@ -23,6 +24,7 @@ ORANGE_HUE = (4, 40)
 ORANGE_MIN_SAT = 150
 ORANGE_MIN_VAL = 175
 ORANGE_MIN_SHARE = .008   # real digits >= 1.0% of the cell, golden icon art <= 0.55%
+ORANGE_MAX_SHARE = .075   # solid orange background/icon art exceeds digit stroke coverage
 
 SECONDS, NONE, EMPTY = 'seconds', 'none', 'empty'
 
@@ -36,17 +38,6 @@ def _cell_box(height, width, slot, dx=0, dy=0):
     return x0, y0, size
 
 
-def _dark_border(hsv_value, box):
-    x0, y0, size = box
-    h, w = hsv_value.shape
-    if x0 < 0 or y0 < 0 or x0 + size > w or y0 + size > h:
-        return 0.0
-    cell = hsv_value[y0:y0 + size, x0:x0 + size]
-    ring = max(2, size // 24)
-    edges = [cell[:ring], cell[-ring:], cell[:, :ring], cell[:, -ring:]]
-    return sum(float((edge < 90).mean()) for edge in edges) / 4
-
-
 def classify_cell(hsv_cell):
     """SECONDS when the digit area holds orange/red digit pixels, else NONE."""
     h, w = hsv_cell.shape[:2]
@@ -54,7 +45,8 @@ def classify_cell(hsv_cell):
     area = hsv_cell[round(h * top):round(h * bottom), round(w * left):round(w * right)]
     hue, sat, val = area[..., 0], area[..., 1], area[..., 2]
     orange = (hue >= ORANGE_HUE[0]) & (hue <= ORANGE_HUE[1]) & (sat >= ORANGE_MIN_SAT) & (val >= ORANGE_MIN_VAL)
-    return SECONDS if orange.sum() >= ORANGE_MIN_SHARE * h * w else NONE
+    share = float(orange.sum()) / (h * w)
+    return SECONDS if ORANGE_MIN_SHARE <= share <= ORANGE_MAX_SHARE else NONE
 
 
 def slot_at(center_x, width, height):
@@ -76,28 +68,79 @@ def scan(frame):
     crop = frame.crop((region_x, region_y, width, min(height, region_y + region_h)))
     if crop.mode != 'RGB':
         crop = crop.convert('RGB')
-    hsv = cv2.cvtColor(np.asarray(crop), cv2.COLOR_RGB2HSV_FULL)
-    # Boxes are computed in window coordinates, then shifted into the crop.
-    shift_x, shift_y = region_x, region_y
+    rgb = np.asarray(crop)
+    # In OpenCV RGB2HSV_FULL, V is identically max(R, G, B); compute full HSV only on icon digit boxes.
+    v = np.maximum(np.maximum(rgb[..., 0], rgb[..., 1]), rgb[..., 2])
+    integral = cv2.integral((v < 90).astype(np.uint8))
+    ch, cw = v.shape
+    size = round(SIZE * height)
+    ring = max(2, size // 24)
+    pitch = PITCH * height
+    right_origin = width - round(RIGHT_MARGIN * height)
+    y_origin = round(TOP * height)
     reach = max(1, round(SEARCH * height))
-    best, best_score = (0, 0), -1.0
-    for dy in range(-reach, reach + 1):
-        for dx in range(-reach, reach + 1):
-            score = 0.0
-            for slot in range(3):
-                x0, y0, size = _cell_box(height, width, slot, dx, dy)
-                score += _dark_border(hsv[..., 2], (x0 - shift_x, y0 - shift_y, size))
-            if score > best_score:
-                best, best_score = (dx, dy), score
-    slots = []
-    for slot in range(MAX_SLOTS):
-        x0, y0, size = _cell_box(height, width, slot, *best)
-        box = (x0 - shift_x, y0 - shift_y, size)
-        if _dark_border(hsv[..., 2], box) < BORDER_MIN:
-            slots.append((EMPTY, x0))
+
+    def rect_sum(y0, x0, y1, x1):
+        return integral[y1, x1] - integral[y0, x1] - integral[y1, x0] + integral[y0, x0]
+
+    dys = np.arange(-reach, reach + 1, dtype=np.int32)
+    dxs = np.arange(-reach, reach + 1, dtype=np.int32)
+    yy, xx = np.meshgrid(y_origin - region_y + dys, dxs, indexing='ij')
+    inv_edge = 0.25 / (ring * size)
+    scores = np.zeros(yy.shape, dtype=np.float64)
+    for slot in range(3):
+        x0_base = round(right_origin - slot * pitch - size) - region_x
+        x0 = x0_base + xx
+        y0 = yy
+        valid = (x0 >= 0) & (y0 >= 0) & (x0 + size <= cw) & (y0 + size <= ch)
+        if not np.any(valid):
             continue
-        cell = hsv[box[1]:box[1] + size, box[0]:box[0] + size]
-        slots.append((classify_cell(cell), x0))
+        vx0 = np.where(valid, x0, 0)
+        vy0 = np.where(valid, y0, 0)
+        edge_sum = (
+            rect_sum(vy0, vx0, vy0 + ring, vx0 + size)
+            + rect_sum(vy0 + size - ring, vx0, vy0 + size, vx0 + size)
+            + rect_sum(vy0, vx0, vy0 + size, vx0 + ring)
+            + rect_sum(vy0, vx0 + size - ring, vy0 + size, vx0 + size)
+        )
+        scores += np.where(valid, edge_sum * inv_edge, 0.0)
+    # Match original row-major (dy, dx) strict '>' tie-breaking with argmax.
+    best_idx = int(np.argmax(scores))
+    bdx = int(dxs[best_idx % len(dxs)])
+    bdy = int(dys[best_idx // len(dxs)])
+
+    slots = []
+    inset = max(2, size // 12)
+    left_f, top_f, right_f, bottom_f = DIGIT_BOX
+    dy0, dy1 = round(size * top_f), round(size * bottom_f)
+    dx0, dx1 = round(size * left_f), round(size * right_f)
+    cell_area = float(size * size)
+    for slot in range(MAX_SLOTS):
+        x0_win, y0_win, _ = _cell_box(height, width, slot, bdx, bdy)
+        bx, by = x0_win - region_x, y0_win - region_y
+        if bx < 0 or by < 0 or bx + size > cw or by + size > ch:
+            slots.append((EMPTY, x0_win))
+            continue
+        border = (
+            int(rect_sum(by, bx, by + ring, bx + size))
+            + int(rect_sum(by + size - ring, bx, by + size, bx + size))
+            + int(rect_sum(by, bx, by + size, bx + ring))
+            + int(rect_sum(by, bx + size - ring, by + size, bx + size))
+        ) * inv_edge
+        if border < BORDER_MIN:
+            slots.append((EMPTY, x0_win))
+            continue
+        inner = v[by + inset:by + size - inset, bx + inset:bx + size - inset]
+        if inner.size == 0 or float(inner.std()) < INNER_STD_MIN:
+            slots.append((EMPTY, x0_win))
+            continue
+        digit_rgb = rgb[by + dy0:by + dy1, bx + dx0:bx + dx1]
+        hsv = cv2.cvtColor(digit_rgb, cv2.COLOR_RGB2HSV_FULL)
+        hue, sat, val = hsv[..., 0], hsv[..., 1], hsv[..., 2]
+        orange = (hue >= ORANGE_HUE[0]) & (hue <= ORANGE_HUE[1]) & (sat >= ORANGE_MIN_SAT) & (val >= ORANGE_MIN_VAL)
+        share = float(orange.sum()) / cell_area
+        state = SECONDS if ORANGE_MIN_SHARE <= share <= ORANGE_MAX_SHARE else NONE
+        slots.append((state, x0_win))
     return slots
 
 

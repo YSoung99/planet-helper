@@ -4,14 +4,14 @@ import QtQuick.Controls.Basic
 // The B layout shares one transparent window and HUD model between both views.
 Window {
     id: win
-    readonly property bool rail: variant === "rail"
+    readonly property bool rail: true
     property bool compact: false
     property bool wide: false
     property int wideWidth: 1200
-    readonly property bool horizontal: wide && rail && !compact && wideWidth >= 1100
+    readonly property bool horizontal: wide && !compact && wideWidth >= 1100
     signal toggleWide()
-    width: horizontal ? wideWidth : compact ? (rail ? 334 : 340) : 640
-    height: compact ? (rail ? 176 : 232) + paceHeight + Math.max(0, (compactView.item ? compactView.item.actionsImplicitHeight : 0) - (rail ? 26 : 30))
+    width: horizontal ? wideWidth : compact ? 334 : 640
+    height: compact ? 176 + paceHeight + Math.max(0, (compactView.item ? compactView.item.actionsImplicitHeight : 0) - 26)
                     : Math.max(horizontal ? 206 : 332, cy + (detailedView.item ? detailedView.item.implicitHeight : 0) + 10)
     visible: true
     color: "transparent"
@@ -22,7 +22,7 @@ Window {
     readonly property bool stale: hud.staleAge > 0
     readonly property bool statusWarning: hud.statusTone === "warn"
     readonly property string statusHelp: hud.statusDetail || hud.statusText
-    readonly property bool narrow: rail && compact
+    readonly property bool narrow: compact
     readonly property real railButtonSize: narrow ? (hud.chat ? 22 : 27) : 32
     readonly property color fg: hud.skin.text
     readonly property color sub: hud.skin.sub
@@ -32,17 +32,17 @@ Window {
     readonly property color line: hud.skin.line
     readonly property color shellColor: hud.skin.shell
 
-    // content origin / width: A starts under the header, rail starts right of the icon rail
-    readonly property real cx: rail ? (narrow ? 51 : 64) : 10
-    readonly property real cy: rail ? (narrow ? 8 : 10) : 46
+    // content origin / width right of the icon rail
+    readonly property real cx: narrow ? 51 : 64
+    readonly property real cy: narrow ? 8 : 10
     readonly property real cw: width - cx - 10
     readonly property real paceHeight: hud.minuteGain !== "—" || hud.threeMinuteAverage !== "—" ? 20 : 0
-    readonly property real compactCardHeight: (rail ? 84 : 104) + paceHeight
-    readonly property real compactChipY: cy + compactCardHeight + (rail ? 5 : 8)
-    readonly property real compactFooterY: compactChipY + 26 + (rail ? 4 : 8)
+    readonly property real compactCardHeight: 84 + paceHeight
+    readonly property real compactChipY: cy + compactCardHeight + 5
+    readonly property real compactFooterY: compactChipY + 26 + 4
     readonly property real leftWidth: horizontal ? Math.round((cw - 8) / 2) : cw
-    readonly property real modeButtonSpace: rail ? modeButton.width + (narrow ? 4 : 6)
-        + (wideButton.visible ? wideButton.width + 6 : 0) : 0
+    readonly property real modeButtonSpace: modeButton.width + (narrow ? 4 : 6)
+        + (wideButton.visible ? wideButton.width + 6 : 0)
 
     // ---- glass shell (mockup .ph: radius 22, rgba(10,11,14,.80), 1px border, top highlight)
     Rectangle {
@@ -99,103 +99,8 @@ Window {
         }
     }
 
-    // ---- variant A header: status pill | segmented control | round close
-    Loader {
-        id: headerLoader
-        active: !win.rail
-        x: 12; y: 10; width: win.width - 24; height: 28
-        sourceComponent: Component {
-            Item {
-                id: header
-                anchors.fill: parent
-
-                Rectangle { // glow under the running pill
-                    visible: hud.statusTone === "ok"
-                    x: 0; y: 1; width: status.width; height: status.height + 2
-                    radius: height / 2
-                    color: Qt.rgba(198/255, 243/255, 106/255, 0.22)
-                }
-                Rectangle {
-                    id: status
-                    anchors.verticalCenter: parent.verticalCenter
-                    height: 24
-                    width: Math.max(0, Math.min(statusLabel.implicitWidth + 28, seg.x - 8))
-                    radius: height / 2
-                    color: hud.statusTone === "ok" ? win.acc : Qt.rgba(1, 1, 1, 0.07)
-                    border.width: 1
-                    border.color: win.statusWarning ? win.eta : Qt.rgba(1, 1, 1, 0.10)
-                    Accessible.name: hud.statusText
-                    Accessible.description: hud.statusDetail
-                    HoverHandler { id: headerStatusHover }
-                    ToolTip.visible: headerStatusHover.hovered && win.statusHelp !== ""
-                    ToolTip.text: win.statusHelp
-                    Row {
-                        x: 8
-                        anchors.verticalCenter: parent.verticalCenter
-                        spacing: 6
-                        Rectangle {
-                            width: 6; height: 6; radius: 3
-                            anchors.verticalCenter: parent.verticalCenter
-                            color: win.statusWarning ? win.eta : hud.statusTone === "ok" ? win.accInk : win.sub
-                        }
-                        Text {
-                            id: statusLabel
-                            width: Math.max(0, status.width - 28)
-                            text: hud.statusText
-                            elide: Text.ElideRight
-                            font.pointSize: 11.5; font.weight: Font.DemiBold
-                            color: win.statusWarning ? win.eta : hud.statusTone === "ok" ? win.accInk : win.fg
-                        }
-                    }
-                }
-                Rectangle {
-                    id: closeBtn
-                    anchors.right: parent.right
-                    width: 28; height: 28; radius: 14
-                    color: closeMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.12) : Qt.rgba(1, 1, 1, 0.05)
-                    border.width: 1; border.color: Qt.rgba(1, 1, 1, 0.10)
-                    RailIcon { anchors.centerIn: parent; size: 14; path1: "M6 6l12 12M18 6L6 18"; stroke: win.sub }
-                    MouseArea { id: closeMouse; anchors.fill: parent; hoverEnabled: true; onClicked: win.close() }
-                }
-                Rectangle {
-                    id: seg
-                    anchors.right: closeBtn.left; anchors.rightMargin: 8
-                    anchors.verticalCenter: parent.verticalCenter
-                    height: 28
-                    width: segRow.implicitWidth + 8
-                    radius: height / 2
-                    color: Qt.rgba(1, 1, 1, 0.05)
-                    border.width: 1; border.color: Qt.rgba(1, 1, 1, 0.10)
-                    Row {
-                        id: segRow
-                        x: 4; y: 3
-                        Repeater {
-                            model: ["고정", "상세", "설정"]
-                            Rectangle {
-                                readonly property bool on: index === 0
-                                width: segText.implicitWidth + 22; height: 20; radius: 10
-                                gradient: Gradient {
-                                    GradientStop { position: 0; color: on ? Qt.rgba(198/255, 243/255, 106/255, 0.32) : "transparent" }
-                                    GradientStop { position: 1; color: on ? Qt.rgba(198/255, 243/255, 106/255, 0.16) : "transparent" }
-                                }
-                                Text {
-                                    id: segText
-                                    anchors.centerIn: parent
-                                    text: modelData
-                                    font.pointSize: 11.5; font.weight: Font.DemiBold
-                                    color: parent.on ? "#e7ffc0" : win.sub
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-
     HudIconButton {
         objectName: "close"
-        visible: win.rail
         x: 10 + ((win.narrow ? 34 : 44) - width) / 2; y: 6; width: 24; height: 24
         iconSize: 13
         destructive: true

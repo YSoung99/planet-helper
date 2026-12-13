@@ -666,11 +666,6 @@ def period_text(rows, now=None):
     return '\n'.join(lines)
 
 
-def by_level(rows):
-    """Weighted per-minute average per level (total EXP / total hunting time)."""
-    return [(level, rate) for level, rate, _, _ in _level_rates(rows)]
-
-
 def comparable(rows):
     return (row for row in rows if row['per_minute'] is not None
             and (not row['blocked'] or row.get('blocked_ack') or is_small_decrease_conflict(row)))

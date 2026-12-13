@@ -117,7 +117,7 @@ class ChipOverflowTests(ControllerCase):
             c.buff_alert_pending = True
             c.refresh_buff_warning(5.0)
             c.refresh_buff_warning(6.0)
-            self.assertEqual(beep.call_count, 1)
+            self.assertEqual(beep.call_count, 0)
         self.assertIn('버프 1분 미만', c.goal_notice[0])
         self.assertEqual(c.goal_notice[0], c.status.get())
 
@@ -129,10 +129,11 @@ class ChipOverflowTests(ControllerCase):
             c.buff_expiry.stamp = 5.0
             c.buff_alert_pending = True
             c.refresh_buff_warning(5.0)
-            self.assertEqual(beep.call_count, 0)
+            self.assertIsNone(c.goal_notice)
             c.set_buff_warn(True)
             c.refresh_buff_warning(6.0)
-            self.assertEqual(beep.call_count, 0)     # the event was dropped, not postponed
+            self.assertIsNone(c.goal_notice)          # the event was dropped, not postponed
+            self.assertEqual(beep.call_count, 0)
 
 
 if __name__ == '__main__':

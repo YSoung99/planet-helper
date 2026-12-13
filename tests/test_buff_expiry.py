@@ -44,6 +44,16 @@ class ClassificationTests(unittest.TestCase):
 
     def test_frame_without_buffs(self):
         self.assertEqual(set(states(Image.new('RGB', (2648, 1374), (70, 120, 45)))), {EMPTY})
+        self.assertEqual(set(states(Image.new('RGB', (2648, 1374), (20, 20, 20)))), {EMPTY})
+
+    def test_solid_orange_blob_is_not_flagged_as_seconds(self):
+        import cv2
+        import numpy as np
+
+        cell = np.zeros((80, 80, 3), dtype=np.uint8)
+        cell[42:74, 8:60] = (255, 140, 20)
+        hsv = cv2.cvtColor(cell, cv2.COLOR_RGB2HSV_FULL)
+        self.assertEqual(buff_expiry.classify_cell(hsv), NONE)
 
 
 def row(*states_):
