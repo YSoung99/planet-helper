@@ -352,7 +352,7 @@ Item {
                         radius: 7
                         color: hud.skin.field
                         border.color: modelData.low ? view.eta : view.line
-                        Accessible.name: modelData.name + " " + modelData.count + "개 · " + modelData.detail
+                        Accessible.name: modelData.hint || (modelData.name + " " + modelData.count + "개 · " + modelData.detail)
 
                         Image {
                             id: art
@@ -384,6 +384,11 @@ Item {
                         }
                         Text {
                             anchors.right: count.right; y: 17
+                            width: count.x + count.width - art.x - art.width - (art.width ? 3 : 0)
+                            horizontalAlignment: Text.AlignRight
+                            fontSizeMode: Text.HorizontalFit
+                            minimumPixelSize: 8
+                            elide: Text.ElideRight
                             text: potion.modelData.detail
                             color: view.sub; font.pixelSize: 9
                         }

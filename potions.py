@@ -10,6 +10,7 @@ Optional name / unit-cost overrides are stored as slots carrying that signature 
 by the old manual region flow (icon template file + ROI) are migrated onto a signature the first time
 their icon is found on the bar, so nothing the user configured is lost.
 """
+from collections import deque
 from functools import lru_cache
 from base64 import b64encode
 import hashlib
@@ -535,7 +536,7 @@ def _recognize_count(crop, ocr_fn=None, *, arbiter=None, prev_value=None, min_sc
     val_w = _parse_lines(run_ocr(padded_w), min_score)
     suspicious = (
         val_w is not None and prev_value is not None
-        and (val_w == 0 or (prev_value - val_w) >= LARGE_DROP_THRESHOLD or _is_digit_drop(prev_value, val_w))
+        and (val_w == 0 or val_w > prev_value or (prev_value - val_w) >= LARGE_DROP_THRESHOLD or _is_digit_drop(prev_value, val_w))
     )
     if val_w is not None and not suspicious:
         return val_w, False
@@ -548,7 +549,11 @@ def _recognize_count(crop, ocr_fn=None, *, arbiter=None, prev_value=None, min_sc
     # Suspicious reading disagreed between white- and grey-padded OCR: let JEV quietly tie-break.
     if arbiter is not None and arbiter.enabled():
         return _judge_potion(arbiter, crop, val_w, val_g)
-    return val_w, False
+    # Conflicting passes are not independent confirmations. Only trust the
+    # alternate reading when it agrees with a small, ordinary consumption.
+    if 0 <= prev_value - val_g <= 10:
+        return val_g, False
+    return None, False
 
 
 def recognize_count(crop, ocr_fn=None, *, arbiter=None, prev_value=None):
@@ -632,6 +637,68 @@ class SlotConfirmation:
         return None
 
 
+class LiveSlot:
+    """Filter correlated OCR samples before posting changes to the session ledger."""
+
+    def __init__(self, current=None):
+        self.current = current
+        self.last = self.accepted = None
+        self.pending = None
+        self.steps = 0
+        self.baseline = None
+        self.rebase = False
+
+    def observe(self, value, stamp):
+        self.rebase = False
+        self.baseline = None
+        if self.last is not None and stamp <= self.last:
+            return None
+        if self.last is not None and stamp - self.last > CONFIRMATION_GAP:
+            self.pending = None
+        self.last = stamp
+        if value is None or value == self.current:
+            self.pending = None
+            if value is not None:
+                self.accepted = stamp
+            return value
+
+        # The same cached pixels can recur indefinitely. A sudden jump needs
+        # subsequent evidence of consumption, not just more copies of that image.
+        if self.pending is None or not 0 <= self.pending - value <= 3:
+            self.peak = self.pending = value
+            self.steps = self.repeats = 0
+            gap = stamp - self.accepted if self.accepted is not None else 0
+            allowance = max(10, min(2 * gap, LARGE_DROP_THRESHOLD))
+            self.discontinuity = self.current is not None and self.current - value > allowance
+            return None
+        if value != self.pending:
+            self.steps += 1
+            self.pending = value
+            self.repeats = 0
+        else:
+            self.repeats += 1
+        if self.discontinuity:
+            if self.steps < 2:
+                return None
+            # A changed stack or missed interval isn't evidence of hundreds of uses.
+            self.rebase = True
+        elif self.current is not None and self.peak > self.current:
+            if not self.steps or value <= self.current:
+                if value <= self.current:
+                    self.pending = None
+                return None
+        elif value == 0 and self.repeats < 2:
+            return None
+        elif not self.repeats and self.steps < 2:
+            return None
+        if self.steps and (self.current is None or self.peak > self.current):
+            self.baseline = self.peak
+        self.pending = None
+        self.accepted = stamp
+        self.current = value
+        return value
+
+
 def _quickslot_region_digest(frame):
     """Downscaled digest of the bottom-right quickslot search zone to skip unchanged empty retries."""
     import cv2
@@ -708,15 +775,19 @@ class Reader:
         return None
 
     def _name_resolver(self, slots):
-        taken = {slot['name'] for slot in slots}
+        reserved_numbers = sorted({int(match[1]) for slot in slots
+                                   if (match := re.fullmatch(r'물약 ([1-9][0-9]*)', slot['name']))})
 
         def resolve(item):
             slot = self._slot_for(item['sig'], slots)
             if slot is not None:
                 return slot['name']
             number = item['number']
-            while f'물약 {number}' in taken:
-                number += 1
+            # Map discovery index to the nth free name. Skipping a reserved
+            # label only once would alias the two cells on either side of it.
+            for reserved in reserved_numbers:
+                if reserved <= number:
+                    number += 1
             return f'물약 {number}'
         return resolve
 
@@ -973,6 +1044,9 @@ class SessionPotions:
 
     def __init__(self, data=None):
         self.items = {}  # name -> dict(start, end, used, unit_cost, restocks)
+        self._samples = {}
+        self._last_seen = {}
+        self.stale = set()
         self._recent_drops = {}  # name -> (stamp, before_drop, used_before_drop)
         self._restock_times = []  # monotonic stamps of confirmed restocks for meso cross-checking
         if isinstance(data, dict) and isinstance(data.get('items'), list):
@@ -1049,13 +1123,42 @@ class SessionPotions:
             return True
         return changed
 
+    def observe_live(self, name, value, cost, stamp, elapsed, *, auto, rebase=False, baseline=None):
+        if baseline is not None:
+            self.observe(name, baseline, cost, stamp=stamp, auto=auto)
+        if rebase and name in self.items:
+            self.items[name]['end'] = value
+            self._recent_drops.pop(name, None)
+        changed = self.observe(name, value, cost, stamp=stamp, auto=auto)
+        previous = self._last_seen.get(name)
+        self._last_seen[name] = stamp
+        samples = self._samples.setdefault(name, deque())
+        used = self.items[name]['used']
+        if (rebase or (previous is not None and stamp - previous > CONFIRMATION_GAP)
+                or (samples and (elapsed < samples[-1][0] or used < samples[-1][1]))):
+            samples.clear()
+        if not samples or elapsed > samples[-1][0]:
+            samples.append((elapsed, used))
+        while len(samples) > 1 and samples[0][0] < elapsed - 300:
+            samples.popleft()
+        return changed or rebase or baseline is not None
+
+    def refresh_freshness(self, now, running):
+        self.stale = ({name for name in self.items
+                       if now - self._last_seen.get(name, -math.inf) > CONFIRMATION_GAP}
+                      if running else set())
+
     def rename(self, old, new):
         """Rename a tracked potion (keeps order and history); False when impossible."""
         if old == new or old not in self.items or new in self.items:
             return False
         self.items = {(new if name == old else name): item for name, item in self.items.items()}
-        if old in self._recent_drops:
-            self._recent_drops[new] = self._recent_drops.pop(old)
+        for mapping in (self._recent_drops, self._samples, self._last_seen):
+            if old in mapping:
+                mapping[new] = mapping.pop(old)
+        if old in self.stale:
+            self.stale.remove(old)
+            self.stale.add(new)
         return True
 
     def has_restock_near(self, stamp, window=60.0):
@@ -1071,13 +1174,21 @@ class SessionPotions:
         return sum(item['used'] * item['unit_cost'] for item in self.items.values())
 
     def minutes_left(self, active_seconds):
-        """Minutes until each slot runs out at this session's usage rate (name -> minutes)."""
+        """Use up to five minutes of confirmed per-slot history, or the saved session average."""
         if not active_seconds or active_seconds < ETA_MIN_SECONDS:
             return {}
         left = {}
         for name, item in self.items.items():
-            if item['used'] >= ETA_MIN_USED and item['end'] is not None:
-                per_minute = item['used'] * 60.0 / active_seconds
+            if name in self.stale:
+                continue
+            seconds, used = active_seconds, item['used']
+            samples = self._samples.get(name)
+            if samples:
+                start, baseline = samples[0]
+                seconds = active_seconds - start
+                used -= baseline
+            if seconds >= ETA_MIN_SECONDS and used >= ETA_MIN_USED and item['end'] is not None:
+                per_minute = used * 60.0 / seconds
                 left[name] = item['end'] / per_minute
         return left
 
@@ -1103,6 +1214,8 @@ class SessionPotions:
                 if name in left:
                     part += f" (남음 {item['end']:,} · 약 {format_minutes(left[name])})"
                 parts.append(part)
+            elif name in self.stale:
+                parts.append(f'{name} 확인 중')
             elif item['end'] is not None:
                 parts.append(f"{name} 0개 (남음 {item['end']:,})")
         if not parts:

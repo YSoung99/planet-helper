@@ -542,10 +542,11 @@ class LiveHud:
         minutes = session.potions.minutes_left(active_elapsed)
         key = (
             session.session_id,
+            frozenset(session.potions.stale),
             tuple((name, item['end'], item['used'], item.get('auto')) for name, item in items.items()),
             tuple((slot['name'], slot.get('icon')) for slot in slots),
             tuple(sorted(previews.items())),
-            tuple((name, potions.format_minutes(mins)) for name, mins in sorted(minutes.items())),
+            tuple((name, potions.format_minutes(mins), mins <= potions.LOW_SUPPLY_MINUTES) for name, mins in sorted(minutes.items())),
         )
         if key == self._potion_cards_key:
             return self._potion_cards_value
@@ -567,10 +568,17 @@ class LiveHud:
                         cached_uri = ''
                 icon = cached_uri
             remaining = minutes.get(name)
+            stale = name in session.potions.stale
+            detail = f"사용 {item['used']:,}개"
+            if remaining is not None:
+                eta = '1분 미만' if 0 < remaining < 1 else potions.format_minutes(remaining)
+                detail += f" · 약 {eta}"
             cards.append({
-                'name': name, 'icon': icon, 'count': f"{item['end']:,}",
-                'detail': (f"{potions.format_minutes(remaining)} 남음" if remaining is not None
-                           else f"사용 {item['used']:,}개"),
+                'name': name, 'icon': icon, 'count': '확인 중' if stale else f"{item['end']:,}",
+                'detail': detail,
+                'hint': (f"{name} · 마지막 확인 {item['end']:,}개 · {detail}" if stale else
+                         f"{name} · 잔량 {item['end']:,}개 · {detail}" +
+                         (" 남음 (최근 최대 5분 기준)" if remaining is not None else "")),
                 'low': remaining is not None and remaining <= potions.LOW_SUPPLY_MINUTES,
             })
         self._potion_cards_key = key

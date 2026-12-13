@@ -378,6 +378,22 @@ class QmlLiveStatusTests(unittest.TestCase):
         self.assertEqual(refresh(138)[:3], ('관측 공백', 0, ''))
         self.assertEqual(self.model.staleAge, 0)
 
+    def test_potion_card_preserves_usage_and_hides_unconfirmed_counts(self):
+        session = self.c.session
+        session.started = 0.0
+        for stamp in range(0, 121, 10):
+            session.potions.observe_live('HP', 72-stamp//10, 0, stamp, stamp, auto=False)
+        card, = self.live.potion_cards(120)
+        self.assertEqual(card['count'], '60')
+        self.assertIn('사용 12개', card['detail'])
+        self.assertTrue(card['low'])
+        self.assertFalse(self.live.potion_cards(121)[0]['low'])
+        session.potions.refresh_freshness(140, True)
+        card, = self.live.potion_cards(140)
+        self.assertEqual(card['count'], '확인 중')
+        self.assertEqual(card['detail'], '사용 12개')
+        self.assertFalse(card['low'])
+
     def test_idle_meso_and_potion_are_independent_of_exp(self):
         self.assertIsNone(self.c.session.last)
         self.c.idle_meso = (None, None, None, 12_345_678)

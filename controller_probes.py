@@ -870,20 +870,28 @@ class MesoAndProbesMixin:
             generation, window, stamp, readings = self.potion_results.get_nowait()
             if not self.running or generation != self.generation or window is None:
                 continue
-            source = (generation, window)
+            source = (generation, window, session.session_id)
             if self.potion_source != source:
                 self.potion_source = source
                 self.potion_confirmations = {}
-            self.potion_candidates = sum(1 for _, raw_val in readings if raw_val is not None)
-            for name, raw_val in readings:
+            unique = {}
+            for name, value in readings:
+                if name in unique and unique[name] != value:
+                    unique[name] = None
+                else:
+                    unique[name] = value
+            self.potion_candidates = sum(value is not None for value in unique.values())
+            for name in dict.fromkeys((*unique, *self.potion_confirmations)):
                 conf = self.potion_confirmations.get(name)
                 if conf is None:
-                    conf = potions.SlotConfirmation()
+                    conf = potions.LiveSlot(session.potions.items.get(name, {}).get('end'))
                     self.potion_confirmations[name] = conf
-                confirmed = conf.observe(raw_val, stamp)
+                confirmed = conf.observe(unique.get(name), stamp)
                 if confirmed is not None:
-                    session.potions_dirty |= session.potions.observe(
-                        name, confirmed, slots.get(name, 0), stamp=stamp, auto=name not in slots)
+                    session.potions_dirty |= session.potions.observe_live(
+                        name, confirmed, slots.get(name, 0), stamp, session.elapsed(stamp),
+                        auto=name not in slots, rebase=conf.rebase, baseline=conf.baseline)
+        session.potions.refresh_freshness(now, self.running)
         if (self.running and session.potions_dirty and session.rows and not session.ledger_dirty
                 and now - self.potion_last_flush >= 10):
             self.potion_last_flush = now
@@ -903,7 +911,9 @@ class MesoAndProbesMixin:
 
     def _lowest_potion_slot(self, active):
         """(name, remaining, at-start count, minutes left or None) of the slot that runs out first."""
-        items = {name: item for name, item in self.session.potions.items.items() if item['end'] is not None}
+        items = {name: item for name, item in self.session.potions.items.items()
+                 if item['end'] is not None and name not in self.session.potions.stale
+                 and (not item.get('auto') or item['used'])}
         if not items:
             return None
         left = self.session.potions.minutes_left(active)

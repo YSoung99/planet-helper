@@ -378,7 +378,7 @@ class PotionFixesTests(unittest.TestCase):
             self.assertEqual(reader.read_slots(frame, [slot]), [('물약', None)])
             self.assertEqual(len(calls), 2)  # 1 white + 1 grey on first scan, 0 on second!
 
-            # 2. JEV OFF + white/grey disagreement -> does NOT call JEV, falls back to val_w and caches it.
+            # 2. JEV OFF + white/grey disagreement -> does NOT call JEV, keeps the plausible 251 -> 250 reading and caches it.
             responses = iter([[('25', 0.92)], [('250', 0.94)]])
             reader2 = potions.Reader(
                 ocr_fn=lambda img: next(responses),
@@ -388,7 +388,8 @@ class PotionFixesTests(unittest.TestCase):
             reader2._last_values[('icon', icon)] = 251
             reader2._last_boxes[('icon', icon)] = (frame.size, box, box_digest)
             with patch('potions._judge_potion') as judge:
-                self.assertEqual(reader2.read_slots(frame, [slot]), [('물약', 25)])
+                for _ in range(2):
+                    self.assertEqual(reader2.read_slots(frame, [slot]), [('물약', 250)])
             judge.assert_not_called()
 
             # 3. JEV ON + pending tie-break -> does NOT negative-cache until JEV answers, then caches!

@@ -103,6 +103,30 @@ class History(unittest.TestCase):
         self.assertFalse(p.has_restock_near(2+delay))
         self.assertEqual(potions.SessionPotions(p.as_dict()).as_dict(), p.as_dict())
 
+    @given(st.integers(100, 999), st.integers(1, 90), st.sampled_from((-50, 50, 499, -99)))
+    def test_repeated_frozen_potion_errors_do_not_change_usage(self, count, n, jump):
+        slot = potions.LiveSlot()
+        ledger = potions.SessionPotions()
+        for i, raw in enumerate([count]*2 + [count+jump]*n + [count-1]*2):
+            value = slot.observe(raw, 2*i)
+            if value is not None:
+                ledger.observe_live('HP', value, 620, 2*i, 2*i, auto=False,
+                                    baseline=slot.baseline, rebase=slot.rebase)
+        self.assertEqual((ledger.total_used(), ledger.total_cost()), (1, 620))
+        self.assertEqual(ledger.items['HP']['restocks'], 0)
+
+    @given(st.integers(0, 6000), st.integers(1, 4))
+    def test_forecast_uses_only_observed_slot_time(self, offset, units):
+        ledger = potions.SessionPotions()
+        for t in range(0, 421, 10):
+            count = 500 - min(t, 120)//10 - max(t-120, 0)//10 * units
+            ledger.observe_live('HP', count, 0, t, offset+t, auto=False)
+            if t < 120:
+                self.assertEqual(ledger.minutes_left(offset+t), {})
+        self.assertAlmostEqual(ledger.minutes_left(offset+420)['HP'], count/(6*units))
+        ledger.refresh_freshness(440, True)
+        self.assertEqual(ledger.minutes_left(offset+440), {})
+
     @given(st.integers(100, 999), st.integers(0, 49))
     def test_potion_large_drop_needs_three_observations(self, before, after):
         c = potions.SlotConfirmation()

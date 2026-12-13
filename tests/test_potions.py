@@ -16,6 +16,23 @@ from mac_app import Controller
 
 
 class PotionCoreTests(unittest.TestCase):
+    def test_reserved_slot_names_do_not_merge_candidates(self):
+        reader = potions.Reader()
+        resolve = reader._name_resolver([{'name': '물약 1'}, {'name': '물약 3'}])
+        self.assertEqual([resolve({'number': n, 'sig': ''}) for n in (1, 2)], ['물약 2', '물약 4'])
+
+    def test_live_refill_and_fast_continuous_consumption(self):
+        ledger = potions.SessionPotions()
+        slot = potions.LiveSlot()
+        for stamp, raw in enumerate([20, 20, 19, 18, 17, 517, 517, 516, 515, 515]):
+            value = slot.observe(raw, stamp*2)
+            if value is not None:
+                ledger.observe_live('HP', value, 620, stamp*2, stamp*2, auto=False,
+                                    rebase=slot.rebase, baseline=slot.baseline)
+        self.assertEqual(ledger.items['HP']['end'], 515)
+        self.assertEqual(ledger.total_used(), 5)
+        self.assertEqual(ledger.items['HP']['restocks'], 1)
+
     def test_slot_confirmation_requires_two_sightings_and_three_for_large_drop_or_zero(self):
         conf = potions.SlotConfirmation()
         self.assertIsNone(conf.observe(557, 1.0))
@@ -195,23 +212,24 @@ class PotionControllerTests(unittest.TestCase):
                     c.apply_potion_slot(roi)
                 c.running = True
                 c.session.started = 0.0
-                stamp = 10.0
-                with patch.object(c.session, 'active_elapsed', return_value=600.0):
-                    for count in (100, 90, 80, 70, 60, 50):
-                        for _ in range(2):
-                            stamp += 2.0
-                            c.potion_results.put((c.generation, 20, stamp, [('쭈쭈바', count)]))
-                            c.apply_potion_results(stamp)
-                    self.assertEqual(c.session.potions.total_used(), 50)
-                    self.assertIn('남음 50 · 약 10분', c.potion_label.text())
-                    self.assertEqual(c.potion_label.property('tone'), 'low')
-                    self.assertIn('⚠ 쭈쭈바 10분', c.compact_meso.text())
-                    self.assertIn('뒤 바닥', c.compact_meso.toolTip())
-                with patch.object(c.session, 'active_elapsed', return_value=1200.0):
-                    c.update_potion_display(stamp)
-                    self.assertEqual(c.potion_label.property('tone'), '')
-                    self.assertNotIn('⚠', c.compact_meso.text())
-                    self.assertIn('물약 -', c.compact_meso.text())
+                # One use every 12s. After five minutes, 50 left at 5/min.
+                for stamp in range(0, 303, 2):
+                    count = 75 - stamp // 12
+                    c.potion_results.put((c.generation, 20, stamp, [('쭈쭈바', count)]))
+                    c.apply_potion_results(stamp)
+                self.assertEqual(c.session.potions.total_used(), 25)
+                self.assertIn('남음 50 · 약 10분', c.potion_label.text())
+                self.assertEqual(c.potion_label.property('tone'), 'low')
+                self.assertIn('⚠ 쭈쭈바 10분', c.compact_meso.text())
+                self.assertIn('뒤 바닥', c.compact_meso.toolTip())
+                # Conflicting cells cannot refresh a stale warning.
+                for stamp in range(304, 324, 2):
+                    c.potion_results.put((c.generation, 20, stamp, [('쭈쭈바', 5), ('쭈쭈바', 50)]))
+                    c.apply_potion_results(stamp)
+                self.assertEqual(c.potion_label.property('tone'), '')
+                self.assertNotIn('⚠', c.compact_meso.text())
+                self.assertIn('물약 -', c.compact_meso.text())
+                self.assertEqual(c.session.potions.total_used(), 25)
             finally:
                 c.key_repeat.shutdown(); c.start_captures.close(); c._shutdown_probes()
                 c.window.hide(); c.window.deleteLater(); self.app.processEvents()
