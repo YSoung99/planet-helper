@@ -44,12 +44,23 @@ def read(frame, cache=None, *, rewards=None):
         digest = hashlib.blake2b(image.tobytes(), digest_size=16).digest()
         key = (image.mode, image.size, digest)
         if cache is not None:
-            hit = cache.get(name)
-            if hit is not None and hit[0] == key:
-                return hit[1]
+            bucket = cache.get(name)
+            if isinstance(bucket, dict):
+                if key in bucket:
+                    lines = bucket.pop(key)
+                    bucket[key] = lines
+                    return lines
+            elif bucket is not None and bucket[0] == key:
+                return bucket[1]
         lines = map_name.recognize_lines(image, detect=detect)
         if cache is not None:
-            cache[name] = (key, lines)
+            bucket = cache.get(name)
+            if not isinstance(bucket, dict):
+                bucket = {}
+                cache[name] = bucket
+            bucket[key] = lines
+            while len(bucket) > 8:
+                bucket.pop(next(iter(bucket)))
         return lines
 
     width, height = frame.size

@@ -16,7 +16,17 @@ def usable_image(image):
         return False
     rgb = image if image.mode == 'RGB' else image.convert('RGB')
     # Measure spatial contrast within each channel, not differences between RGB.
-    return any(high - low >= 20 for low, high in rgb.getextrema())
+    try:
+        import cv2
+        import numpy as np
+        arr = np.asarray(rgb)
+        for channel in range(3):
+            low, high, _, _ = cv2.minMaxLoc(cv2.extractChannel(arr, channel))
+            if high - low >= 20:
+                return True
+        return False
+    except ImportError:
+        return any(high - low >= 20 for low, high in rgb.getextrema())
 
 
 def consistent_value(value, total, level=None):

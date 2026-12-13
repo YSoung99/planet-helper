@@ -2,6 +2,7 @@
 import bisect
 import csv
 import ctypes
+import hashlib
 import json
 import os
 import shutil
@@ -16,7 +17,7 @@ import statistics
 import sys
 import traceback
 from datetime import datetime
-from collections import deque, Counter
+from collections import OrderedDict, deque, Counter
 from operator import itemgetter
 from pathlib import Path
 
@@ -29,7 +30,7 @@ RESOURCES = Path(getattr(sys, '_MEIPASS', Path(__file__).resolve().parent))
 BASE = Path(os.environ.get('PLANET_EXP_DATA_DIR') or (
     Path.home()/'Library'/'Application Support'/'Maple Planet Helper Auto Trial'
     if sys.platform == 'darwin' else Path(__file__).resolve().parent))
-APP_VERSION = '1.4.68'
+APP_VERSION = '1.4.69'
 MAX_BOUNDARY_GAP = 10.0
 BURNING_MAX_LEVEL = 120  # Planet Up & Up grants one bonus level, capped at 120.
 CHART_MINUTES = 12
@@ -611,6 +612,8 @@ class LineReader:
     # medium alone. After repeated misses on this HUD, read medium-only for a while.
     FAST_MISS_LIMIT = 2
     FAST_SKIP_READS = 60
+    RESULT_CACHE_MAX = 8
+    NATIVE_MEMO_MAX = 4
 
     def __init__(self, engine):
         self.engine = engine
@@ -620,6 +623,7 @@ class LineReader:
         self.cached_at = 0
         self.last_readings = []
         self.cached_readings = []
+        self._result_cache = OrderedDict()
         self.arbiter = None
         self.fast_misses = 0
         self.fast_skip = 0
@@ -628,6 +632,15 @@ class LineReader:
         # verification burst (OCR is deterministic). 0 keeps every read independent.
         self.native_memo_seconds = 0.0
         self.native_memo = {}
+
+    def _store_cache(self, key, result, observed_at, readings):
+        copied = list(readings)
+        self.key, self.result, self.cached_at = key, result, observed_at
+        self.cached_readings = copied
+        self._result_cache[key] = (observed_at, result, copied)
+        self._result_cache.move_to_end(key)
+        if len(self._result_cache) > self.RESULT_CACHE_MAX:
+            self._result_cache.popitem(last=False)
 
     def _fast_outcome(self, won):
         if won:
@@ -667,11 +680,21 @@ class LineReader:
     def read(self, image, observed_at, force=False, *, level=None, allow_fast=True):
         import numpy as np
         from PIL import Image, ImageOps
-        key = (image.mode, image.size, image.tobytes(), level)
-        if not force and allow_fast and key == self.key and self.result is not None and 0 <= observed_at-self.cached_at < 5:
-            self.last_readings = list(self.cached_readings)
-            self.last_medium_only = False
-            return (*self.result, True)
+        digest = hashlib.blake2b(image.tobytes(), digest_size=16).digest()
+        key = (image.mode, image.size, digest, level)
+        if not force and allow_fast:
+            hit = self._result_cache.get(key)
+            if hit is not None and 0 <= observed_at - hit[0] < 5:
+                self._result_cache.move_to_end(key)
+                self.key, self.result, self.cached_at = key, hit[1], hit[0]
+                self.cached_readings = list(hit[2])
+                self.last_readings = list(hit[2])
+                self.last_medium_only = False
+                return (*hit[1], True)
+            if key == self.key and self.result is not None and 0 <= observed_at - self.cached_at < 5:
+                self.last_readings = list(self.cached_readings)
+                self.last_medium_only = False
+                return (*self.result, True)
         use_fast = allow_fast and self.fast_skip == 0
         if allow_fast and self.fast_skip:
             self.fast_skip -= 1
@@ -679,9 +702,11 @@ class LineReader:
         if self.native is not None:
             native_unsupported = False
             owner = getattr(self.native, '__self__', None)
-            memo = self.native_memo.get(use_fast) if self.native_memo_seconds else None
-            if memo is not None and memo[0] == key and 0 <= observed_at-memo[1] <= self.native_memo_seconds:
-                value, score, raw, readings, scored = memo[2:]
+            memo_bucket = self.native_memo.get(use_fast) if self.native_memo_seconds else None
+            memo = memo_bucket.get(key) if isinstance(memo_bucket, OrderedDict) else None
+            if memo is not None and 0 <= observed_at - memo[0] <= self.native_memo_seconds:
+                memo_bucket.move_to_end(key)
+                value, score, raw, readings, scored = memo[1:]
                 self.last_readings = list(readings)
                 if owner is not None:
                     owner.last_scored_readings = None if scored is None else list(scored)
@@ -698,8 +723,14 @@ class LineReader:
                         native_unsupported = True
                 if self.native_memo_seconds and not native_unsupported:
                     scored = getattr(owner, 'last_scored_readings', None)
-                    self.native_memo[use_fast] = (key, observed_at, value, score, raw, list(self.last_readings),
-                                                  list(scored) if isinstance(scored, list) else None)
+                    if not isinstance(memo_bucket, OrderedDict):
+                        memo_bucket = OrderedDict()
+                        self.native_memo[use_fast] = memo_bucket
+                    memo_bucket[key] = (observed_at, value, score, raw, list(self.last_readings),
+                                        list(scored) if isinstance(scored, list) else None)
+                    memo_bucket.move_to_end(key)
+                    if len(memo_bucket) > self.NATIVE_MEMO_MAX:
+                        memo_bucket.popitem(last=False)
             if not native_unsupported:
                 result = (value, score, raw)
                 scored = getattr(owner, 'last_scored_readings', None)
@@ -716,8 +747,7 @@ class LineReader:
                     result = self.judged(image, key, parsed_readings) or result
                     value = result[0]
                 if value is not None:
-                    self.key, self.result, self.cached_at = key, result, observed_at
-                    self.cached_readings = list(self.last_readings)
+                    self._store_cache(key, result, observed_at, self.last_readings)
                 return (*result, False)
         total = EXP_TABLE.get(level)
         # Neutral RGB keeps white glyphs while suppressing the original green bar.
@@ -778,8 +808,7 @@ class LineReader:
                 matching = [entry for entry in fast_readings if entry[0] == value and entry[1] >= self.FAST_MIN_SCORE]
                 self.last_readings = [entry[2] for entry in fast_readings]
                 result = (value, min(entry[1] for entry in matching), matching[0][2])
-                self.key, self.result, self.cached_at = key, result, observed_at
-                self.cached_readings = list(self.last_readings)
+                self._store_cache(key, result, observed_at, self.last_readings)
                 self._fast_outcome(True)
                 return (*result, False)
             self._fast_outcome(False)
@@ -798,8 +827,7 @@ class LineReader:
             if cross:
                 self.last_readings = [med_raw, *(entry[2] for entry in fast_readings)]
                 result = (med_val, min(med_score, max(entry[1] for entry in cross)), med_raw)
-                self.key, self.result, self.cached_at = key, result, observed_at
-                self.cached_readings = list(self.last_readings)
+                self._store_cache(key, result, observed_at, self.last_readings)
                 return (*result, False)
         labelled_hud = bool(re.match(r'^EXP[.:]?(?=\d)', re.sub(r'\s+', '', readings[0][2]), re.IGNORECASE))
         recognize(get_grayscale() if labelled_hud else get_neutral())
@@ -813,8 +841,7 @@ class LineReader:
             value = winner[0][0]
             matching = [entry for entry in readings if entry[0]==value and entry[1]>=.85]
             result = (value,min(entry[1] for entry in matching),matching[0][2])
-            self.key,self.result,self.cached_at = key,result,observed_at
-            self.cached_readings = list(self.last_readings)
+            self._store_cache(key, result, observed_at, self.last_readings)
         else:
             # Fallback: two confident reads with the same digits, checked against the level total.
             total = EXP_TABLE.get(level)
@@ -824,15 +851,13 @@ class LineReader:
                 value = digit_votes.most_common(1)[0][0]
                 matching = [entry for entry in confident if entry[0]==value]
                 result = (value,min(entry[1] for entry in matching),matching[0][2])
-                self.key,self.result,self.cached_at = key,result,observed_at
-                self.cached_readings = list(self.last_readings)
+                self._store_cache(key, result, observed_at, self.last_readings)
             else:
                 result = self.judged(image, key, readings)
                 if result is None:
                     result = (None,readings[0][1],readings[0][2])
                 else:
-                    self.key,self.result,self.cached_at = key,result,observed_at
-                    self.cached_readings = list(self.last_readings)
+                    self._store_cache(key, result, observed_at, self.last_readings)
         return (*result,False)
 
 
@@ -1013,9 +1038,15 @@ class Session:
 
     def _add_hunt_point(self, stamp, exp):
         hunted = max(0.0, stamp-self.started)
-        self.hunt_points.append((hunted, exp-self.first[0]))
-        while len(self.hunt_points) > 2 and self.hunt_points[1][0] < hunted-HUNT_WINDOW_KEEP:
-            self.hunt_points.pop(0)
+        points = self.hunt_points
+        points.append((hunted, exp-self.first[0]))
+        cutoff = hunted - HUNT_WINDOW_KEEP
+        drop = 0
+        limit = len(points) - 2
+        while drop < limit and points[drop + 1][0] < cutoff:
+            drop += 1
+        if drop:
+            del points[:drop]
 
     def hunt_gained_at(self, moment):
         """Cumulative gain at an elapsed time, using the first gain as the origin."""
@@ -1273,10 +1304,51 @@ class Session:
         eta = (self.total-self.last[0]) / hourly * 3600 if hourly > 0 and self.total else None
         return self.gained, hourly, recent, eta
 
+_LEDGER_HEADER_LINE = ','.join(LEDGER_HEADER)
+
+
 def _read_ledger(path):
     """Parse once into Session.rows, preserving column order independence."""
+    _float = float
+    _int = int
+    _inf = math.inf
+    _intern = sys.intern
+    phases = {
+        'hunting': _intern('hunting'),
+        'waiting': _intern('waiting'),
+        'hunting_resume': _intern('hunting_resume'),
+    }
+    rows = []
+    append = rows.append
     with path.open(encoding='utf-8-sig', newline='') as stream:
-        rows = []
+        first_raw = stream.readline()
+        if not first_raw:
+            return []
+        first_line = first_raw.rstrip('\r\n')
+        if first_line == _LEDGER_HEADER_LINE:
+            try:
+                for line in stream:
+                    s = line.rstrip('\r\n')
+                    if not s:
+                        continue
+                    if '"' in s:
+                        fields = next(csv.reader((s,)))
+                        wall, raw, pct_s, elapsed_s, gained, phase = fields
+                    else:
+                        wall, raw, pct_s, elapsed_s, gained, phase = s.split(',')
+                    elapsed = _float(elapsed_s)
+                    pct = _float(pct_s)
+                    if not (0.0 <= elapsed < _inf and -_inf < pct < _inf):
+                        raise ValueError('Invalid recorded time or percentage')
+                    append((wall, _int(raw), pct, elapsed, _int(gained), phases.get(phase) or _intern(phase)))
+            except (IndexError, ValueError, csv.Error) as exc:
+                if isinstance(exc, ValueError) and str(exc) == 'Invalid recorded time or percentage':
+                    raise
+                if isinstance(exc, ValueError) and 'unpack' not in str(exc):
+                    raise
+                raise ValueError('Incomplete observation ledger') from exc
+            return rows
+        stream.seek(0)
         try:
             reader = csv.reader(stream)
             header = next(reader, None)
@@ -1286,11 +1358,12 @@ def _read_ledger(path):
             for fields in reader:
                 if not fields:
                     continue
-                wall, raw, pct, elapsed, gained, phase = columns(fields)
-                elapsed, pct = float(elapsed), float(pct)
-                if not math.isfinite(elapsed) or elapsed < 0 or not math.isfinite(pct):
+                wall, raw, pct_s, elapsed_s, gained, phase = columns(fields)
+                elapsed = _float(elapsed_s)
+                pct = _float(pct_s)
+                if not (0.0 <= elapsed < _inf and -_inf < pct < _inf):
                     raise ValueError('Invalid recorded time or percentage')
-                rows.append((wall, int(raw), pct, elapsed, int(gained), sys.intern(phase)))
+                append((wall, _int(raw), pct, elapsed, _int(gained), phases.get(phase) or _intern(phase)))
         except (IndexError, csv.Error) as exc:
             raise ValueError('Incomplete observation ledger') from exc
     return rows
@@ -1359,37 +1432,104 @@ def load_saved_session(path, level, now):
     expected_shift = sum(step[2] for step in saved_level_ups)
     unrecorded_level_up = bool(saved_level_ups) and -expected_shift < csv_offset
     offset = -expected_shift if unrecorded_level_up else csv_offset
+    base_exp = first_raw + offset
+    started = session.started
+    samples = session.samples
+    samples_append = samples.append
+    samples_popleft = samples.popleft
+    hunt_dq = deque()
+    hunt_append = hunt_dq.append
+    hunt_popleft = hunt_dq.popleft
+    minute_snapshots = session.minute_snapshots
+    advance_minutes = session._advance_minute_snapshots
+    next_minute_mark = 60.0 - .0005
+    first_exp = None
+    last_gain_at = None
+    saved_anchor = state.get('rate_anchor')
+    saved_anchor_valid = (
+        isinstance(saved_anchor, list) and len(saved_anchor) == 2
+        and all(type(value) is int for value in saved_anchor)
+    )
+    hunting_set = {'hunting', 'hunting_resume'}
+    samples_keep_from = last_elapsed - 370.0
+    hunt_keep_from = last_elapsed - HUNT_WINDOW_KEEP - 10.0
+    prev_sample = None
+    last_row_exp = first_raw + offset
+    last_row_pct = rows[0][2]
     for wall, _, pct, elapsed, gained, phase in rows:
-        exp = first_raw+gained+offset
-        hunting = phase in hunting_phases
+        exp = base_exp + gained
+        hunting = phase in hunting_set
         boundary = phase == 'hunting_resume'
-        if session.started is not None:
-            stamp = session.started+elapsed if hunting else min(session.started-.001, session.started+(datetime.fromisoformat(wall).timestamp()-start_wall))
+        if started is not None:
+            stamp = started + elapsed if hunting else min(started - .001, started + (datetime.fromisoformat(wall).timestamp() - start_wall))
         else:
-            stamp = last_observed_at+(datetime.fromisoformat(wall).timestamp()-last_wall)
-        if session.first is None: session.first = (exp,pct)
+            stamp = last_observed_at + (datetime.fromisoformat(wall).timestamp() - last_wall)
+        if first_exp is None:
+            first_exp = exp
+            session.first = (exp, pct)
         if hunting and session.rate_anchor is None:
-            saved_anchor = state.get('rate_anchor')
-            if (isinstance(saved_anchor, list) and len(saved_anchor) == 2
-                    and all(type(value) is int for value in saved_anchor)
+            if (saved_anchor_valid
                     and round(elapsed*1000)-10000 <= saved_anchor[0] <= round(elapsed*1000)
                     and saved_anchor[1] in (0, session.first_gain)):
-                anchor_time = session.started+saved_anchor[0]/1000
-                session.rate_anchor = (anchor_time, session.first[0]+saved_anchor[1])
+                anchor_time = started + saved_anchor[0]/1000
+                session.rate_anchor = (anchor_time, first_exp + saved_anchor[1])
                 session.rate_anchor_kind = 'previous_observation' if anchor_time < stamp else 'first_increase'
-                session.samples.clear()
+                samples.clear()
                 if anchor_time < stamp:
-                    session.samples.append(session.rate_anchor)
+                    samples_append(session.rate_anchor)
+                    prev_sample = session.rate_anchor
+                else:
+                    prev_sample = None
             else:
+                if prev_sample is not None and not samples:
+                    samples_append(prev_sample)
                 session.establish_rate_anchor(stamp, exp, boundary)
-        if hunting:
-            session._account_observation(stamp, exp, boundary)
-        session.last = (exp,pct)
-        session.samples.append((stamp,exp))
-        if hunting:
-            session._advance_minute_snapshots()
-        while len(session.samples)>1 and session.samples[1][0]<stamp-360:
-            session.samples.popleft()
+        if hunting and started is not None:
+            if last_gain_at is None:
+                last_gain_at = stamp
+                hunt_append((0.0, exp - first_exp))
+            elif prev_sample is not None:
+                previous_stamp, previous_exp = prev_sample
+                span = stamp - previous_stamp
+                if boundary or (span > MAX_BOUNDARY_GAP and round(span, 3) > MAX_BOUNDARY_GAP):
+                    session.last_gap = (previous_stamp, stamp)
+                if exp > previous_exp:
+                    last_gain_at = stamp
+                    hunted = 0.0 if stamp <= started else stamp - started
+                    if elapsed >= hunt_keep_from or len(hunt_dq) < 2:
+                        hunt_append((hunted, exp - first_exp))
+                        cutoff = hunted - HUNT_WINDOW_KEEP
+                        while len(hunt_dq) > 2 and hunt_dq[1][0] < cutoff:
+                            hunt_popleft()
+                    else:
+                        hunt_dq[-1] = (hunted, exp - first_exp)
+        last_row_exp, last_row_pct = exp, pct
+        keep_sample = (started is None) or (not hunting) or (elapsed >= samples_keep_from)
+        hit_minute = hunting and started is not None and stamp - started >= next_minute_mark
+        if keep_sample:
+            if not samples and prev_sample is not None:
+                samples_append(prev_sample)
+            samples_append((stamp, exp))
+            if hit_minute:
+                advance_minutes()
+                next_minute_mark = (len(minute_snapshots) + 1) * 60 - .0005
+            sample_cutoff = stamp - 360
+            while len(samples) > 1 and samples[1][0] < sample_cutoff:
+                samples_popleft()
+        elif hit_minute:
+            samples.clear()
+            if prev_sample is not None:
+                samples_append(prev_sample)
+            samples_append((stamp, exp))
+            advance_minutes()
+            next_minute_mark = (len(minute_snapshots) + 1) * 60 - .0005
+            samples.clear()
+        prev_sample = (stamp, exp)
+    if not samples and prev_sample is not None:
+        samples_append(prev_sample)
+    session.last = (last_row_exp, last_row_pct)
+    session.last_gain_at = last_gain_at
+    session.hunt_points = list(hunt_dq)
     if unrecorded_level_up and session.last is not None:
         session.last = (session.last[0], 0.0)
     if session.total is None and session.last[1]>0:
@@ -1648,9 +1788,13 @@ class MeasurementCore:
                             pixels = np.asarray(image)
                             r = pixels[:, :, 0]
                             g = pixels[:, :, 1]
-                            orange = ((r > 130) & (g > 60)
-                                      & (r.astype(np.uint16) * 10 > g.astype(np.uint16) * 11)
-                                      & (pixels[:, :, 2] < 80)).mean()
+                            orange_cand = (r > 130) & (g > 60) & (pixels[:, :, 2] < 80)
+                            if int(np.count_nonzero(orange_cand)) * 50 > orange_cand.size:
+                                rc = r[orange_cand].astype(np.uint16)
+                                gc = g[orange_cand].astype(np.uint16)
+                                orange = int(np.count_nonzero(rc * 10 > gc * 11)) / orange_cand.size
+                            else:
+                                orange = 0.0
                             blank = not usable_image(image)
                             if blank or orange>.02:
                                 value,score,raw,reused = None,0,'화면/설명창 가림 · 판독 보류',False

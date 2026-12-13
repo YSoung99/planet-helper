@@ -30,11 +30,27 @@ _digit_engine_checked = False
 _engine_lock = threading.Lock()
 _recognition_lock = threading.Lock()
 _digit_lock = threading.Lock()
+_available_cache = {}
+_default_available_root = None
 
 
 def available(resources=None):
-    models = Path(resources or tracker.RESOURCES)/'models'
-    return (models/KOREAN_MODEL).is_file() and (models/DETECT_MODEL).is_file()
+    global _default_available_root
+    if resources is None and _default_available_root is tracker.RESOURCES:
+        return True
+    root = tracker.RESOURCES if resources is None else resources
+    models = Path(root)/'models'
+    key = str(models)
+    if _available_cache.get(key) is True:
+        if resources is None:
+            _default_available_root = root
+        return True
+    ok = (models/KOREAN_MODEL).is_file() and (models/DETECT_MODEL).is_file()
+    if ok:
+        _available_cache[key] = True
+        if resources is None:
+            _default_available_root = root
+    return ok
 
 
 def _get_engine():
@@ -109,12 +125,13 @@ def lines_to_name(lines):
 
 def title_area(image):
     width, height = image.size
-    return image.crop((0, 0, int(width*REGION[0]), int(height*REGION[1]))).convert('RGB')
+    crop = image.crop((0, 0, int(width*REGION[0]), int(height*REGION[1])))
+    return crop if crop.mode == 'RGB' else crop.convert('RGB')
 
 
 def recognize_lines(image, *, detect=True, digits_only=False):
     import numpy as np
-    rgb = np.asarray(image.convert('RGB'))
+    rgb = np.asarray(image if image.mode == 'RGB' else image.convert('RGB'))
     if not detect and digits_only:
         fast = _get_digit_engine()
         if fast is not None:

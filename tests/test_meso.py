@@ -207,6 +207,72 @@ class ReaderTests(unittest.TestCase):
             self.assertIsNone(reader.read(frame, now=31))
             self.assertEqual(label.call_count, 4)
 
+    def test_large_frame_white_boxes_matches_exact_on_minimum_size_box(self):
+        frame = Image.new('RGB', (1756, 988), (35, 50, 80))
+        draw = ImageDraw.Draw(frame)
+        # Minimum-size valid box (36x9) with dark digit strokes
+        box = (1200, 800, 36, 9)
+        draw.rectangle((box[0], box[1], box[0] + box[2] - 1, box[1] + box[3] - 1), fill=(250, 250, 250))
+        for dx in (16, 22, 28):
+            draw.rectangle((box[0] + dx, box[1] + 2, box[0] + dx + 1, box[1] + 6), fill=(10, 10, 10))
+        self.assertEqual(meso.white_boxes(frame), [box])
+        self.assertEqual(meso._white_boxes_exact(frame), [box])
+
+    def test_check_skips_heavy_label_ocr_when_amount_is_missing(self):
+        frame = add_amount_glyphs(inventory_frame(), (60, 200, 120, 18))
+        reader = meso.Reader()
+        with mock.patch.object(meso, 'read_amount', return_value=None) as amount, \
+             mock.patch.object(meso, 'read_gray_amount', return_value=None) as gray, \
+             mock.patch.object(meso, 'has_label', side_effect=AssertionError('should not run heavy label OCR')):
+            self.assertIsNone(reader.check(frame, (60, 200, 120, 18), now=1))
+        amount.assert_called_once()
+        gray.assert_called_once()
+
+    def test_identical_missed_frame_skips_white_boxes_until_recheck_window(self):
+        frame = Image.new('RGB', (1756, 988), (35, 50, 80))
+        reader = meso.Reader()
+        with mock.patch.object(meso, 'white_boxes', wraps=meso.white_boxes) as wb:
+            self.assertIsNone(reader.read(frame, now=0))
+            self.assertIsNone(reader.read(frame, now=10))
+            self.assertEqual(wb.call_count, 1)
+            self.assertIsNone(reader.read(frame, now=31))
+            self.assertEqual(wb.call_count, 2)
+
+    def test_missed_frame_lru_caches_cycling_frames_and_evicts_oldest(self):
+        frames = [Image.new('RGB', (800, 600), (20 + i * 10, 40, 80)) for i in range(9)]
+        reader = meso.Reader()
+        with mock.patch.object(meso, 'white_boxes', wraps=meso.white_boxes) as wb:
+            # 3-frame cycling hits the 8-slot LRU cache with no extra white_boxes calls.
+            for t in range(9):
+                self.assertIsNone(reader.read(frames[t % 3], now=t))
+            self.assertEqual(wb.call_count, 3)
+            # Fill up to 8 slots, then add a 9th distinct frame to evict the LRU entry.
+            # Access frames[0] right before inserting frames[8] so frames[1] is the oldest LRU.
+            for idx in range(3, 8):
+                self.assertIsNone(reader.read(frames[idx], now=10 + idx))
+            self.assertEqual(wb.call_count, 8)
+            self.assertIsNone(reader.read(frames[0], now=18))
+            self.assertEqual(wb.call_count, 8)
+            self.assertIsNone(reader.read(frames[8], now=19))
+            self.assertEqual(wb.call_count, 9)
+            self.assertEqual(len(reader._missed_frames), meso.Reader._MISSED_FRAME_MAX)
+            # frames[0] is still cached; frames[1] was evicted.
+            self.assertIsNone(reader.read(frames[0], now=20))
+            self.assertEqual(wb.call_count, 9)
+            self.assertIsNone(reader.read(frames[1], now=21))
+            self.assertEqual(wb.call_count, 10)
+
+    def test_large_frame_white_boxes_matches_exact_across_4x_subpixel_offsets(self):
+        for dx_off in range(4):
+            for dy_off in range(4):
+                frame = Image.new('RGB', (1756, 988), (35, 50, 80))
+                draw = ImageDraw.Draw(frame)
+                box = (1200 + dx_off, 800 + dy_off, 36, 9)
+                draw.rectangle((box[0], box[1], box[0] + box[2] - 1, box[1] + box[3] - 1), fill=(250, 250, 250))
+                for dx in (16, 22, 28):
+                    draw.rectangle((box[0] + dx, box[1] + 2, box[0] + dx + 1, box[1] + 6), fill=(10, 10, 10))
+                self.assertEqual(meso.white_boxes(frame), [box], (dx_off, dy_off))
+
 
 class ConfirmationTests(unittest.TestCase):
     def test_value_needs_two_sightings_in_a_row(self):

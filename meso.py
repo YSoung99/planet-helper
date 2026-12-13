@@ -6,6 +6,7 @@ only counts when the word 메소 sits right next to it, which rules out the coin
 window (unless the user explicitly pinned a manual meso region). Nothing is read while the
 inventory is closed.
 """
+from collections import OrderedDict
 import csv
 import hashlib
 import re
@@ -96,14 +97,24 @@ def longest_run(flags, bridge=0):
     return max(runs, key=lambda run: run[1] - run[0], default=(0, 0))
 
 
-def white_boxes(frame):
-    """Wide, nearly white bands that could hold a meso amount: [(x, y, w, h)]."""
+def _white_boxes_exact(frame):
+    """Exact full-resolution white band detector on a frame or cropped ROI."""
     import cv2
     import numpy as np
 
-    rgb = frame if frame.mode == 'RGB' else frame.convert('RGB')
-    pixels = np.asarray(rgb)
-    mask = cv2.inRange(pixels, (215, 215, 215), (255, 255, 255))
+    mode = frame.mode
+    if mode == 'RGB':
+        pixels = np.asarray(frame)
+        mask = cv2.inRange(pixels, (215, 215, 215), (255, 255, 255))
+    elif mode in ('RGBA', 'RGBX'):
+        pixels = np.asarray(frame)
+        mask = cv2.inRange(pixels, (215, 215, 215, 0), (255, 255, 255, 255))
+    elif mode == 'L':
+        gray = np.asarray(frame)
+        _, mask = cv2.threshold(gray, 214, 255, cv2.THRESH_BINARY)
+    else:
+        pixels = np.asarray(frame.convert('RGB'))
+        mask = cv2.inRange(pixels, (215, 215, 215), (255, 255, 255))
     if cv2.countNonZero(mask) < 200:
         return []
     count, _, stats, _ = cv2.connectedComponentsWithStats(mask, connectivity=4)
@@ -133,6 +144,89 @@ def white_boxes(frame):
     return boxes
 
 
+_COARSE_KERNEL = None
+
+
+def _merge_rois(rois):
+    """Merge overlapping or adjacent (x0, y0, x1, y1) ROIs so no box is split or duplicated."""
+    merged = list(rois)
+    changed = True
+    while changed and len(merged) > 1:
+        changed = False
+        out = []
+        while merged:
+            ax0, ay0, ax1, ay1 = merged.pop(0)
+            i = 0
+            while i < len(merged):
+                bx0, by0, bx1, by1 = merged[i]
+                if ax0 <= bx1 and bx0 <= ax1 and ay0 <= by1 and by0 <= ay1:
+                    ax0 = min(ax0, bx0)
+                    ay0 = min(ay0, by0)
+                    ax1 = max(ax1, bx1)
+                    ay1 = max(ay1, by1)
+                    merged.pop(i)
+                    changed = True
+                else:
+                    i += 1
+            out.append((ax0, ay0, ax1, ay1))
+        merged = out
+    return merged
+
+
+def white_boxes(frame):
+    """Wide, nearly white bands that could hold a meso amount: [(x, y, w, h)]."""
+    import cv2
+    import numpy as np
+    from PIL import Image
+
+    fw, fh = frame.size
+    if fw < 400 or fh < 200:
+        return _white_boxes_exact(frame)
+
+    # Coarse 4x downsample via PIL NEAREST avoids copying the full frame when no bright boxes exist.
+    small = frame.resize((fw // 4, fh // 4), Image.Resampling.NEAREST)
+    smode = small.mode
+    if smode == 'RGB':
+        coarse_mask = cv2.inRange(np.asarray(small), (215, 215, 215), (255, 255, 255))
+    elif smode in ('RGBA', 'RGBX'):
+        coarse_mask = cv2.inRange(np.asarray(small), (215, 215, 215, 0), (255, 255, 255, 255))
+    elif smode == 'L':
+        _, coarse_mask = cv2.threshold(np.asarray(small), 214, 255, cv2.THRESH_BINARY)
+    else:
+        coarse_mask = cv2.inRange(np.asarray(small.convert('RGB')), (215, 215, 215), (255, 255, 255))
+
+    if cv2.countNonZero(coarse_mask) < 6:
+        return []
+
+    global _COARSE_KERNEL
+    if _COARSE_KERNEL is None:
+        _COARSE_KERNEL = np.ones((3, 5), np.uint8)
+    dilated = cv2.dilate(coarse_mask, _COARSE_KERNEL)
+    count, _, stats, _ = cv2.connectedComponentsWithStats(dilated, connectivity=4)
+    if count <= 1:
+        return []
+    body = stats[1:count]
+    keep = ((body[:, cv2.CC_STAT_HEIGHT] >= 2)
+            & (body[:, cv2.CC_STAT_WIDTH] >= 7)
+            & (body[:, cv2.CC_STAT_AREA] >= 8))
+    if not keep.any():
+        return []
+
+    rois = [
+        (max(0, int(cx) * 4 - 16),
+         max(0, int(cy) * 4 - 16),
+         min(fw, (int(cx) + int(cw)) * 4 + 16),
+         min(fh, (int(cy) + int(ch)) * 4 + 16))
+        for cx, cy, cw, ch, _ in body[keep]
+    ]
+    boxes = []
+    for rx0, ry0, rx1, ry1 in _merge_rois(rois):
+        sub = frame.crop((rx0, ry0, rx1, ry1))
+        for bx, by, bw, bh in _white_boxes_exact(sub):
+            boxes.append((rx0 + bx, ry0 + by, bw, bh))
+    return boxes
+
+
 HANGUL = re.compile('[가-힣]')
 
 
@@ -156,7 +250,9 @@ def read_amount(frame, box):
     from PIL import Image, ImageOps
 
     x, y, w, h = box
-    crop = frame.crop((x, y, x + w, y + h)).convert('RGB')
+    crop = frame.crop((x, y, x + w, y + h))
+    if crop.mode != 'RGB':
+        crop = crop.convert('RGB')
     scale = max(1, round(40 / max(1, h)))
     crop = ImageOps.expand(crop.resize((crop.width * scale, crop.height * scale), Image.Resampling.LANCZOS),
                            border=8, fill=(255, 255, 255))
@@ -239,9 +335,11 @@ def has_label(frame, box):
     width, height = frame.size
     reach = round(h * 2.6)
     crop = frame.crop((max(0, x - reach), max(0, y - 3), min(width, x + w + reach), min(height, y + h + 3)))
+    if crop.mode != 'RGB':
+        crop = crop.convert('RGB')
     scale = max(1, round(40 / max(1, h)))
-    crop = ImageOps.expand(crop.convert('RGB').resize((crop.width * scale, crop.height * scale),
-                                                      Image.Resampling.LANCZOS), border=12, fill=(0, 0, 0))
+    crop = ImageOps.expand(crop.resize((crop.width * scale, crop.height * scale),
+                                       Image.Resampling.LANCZOS), border=12, fill=(0, 0, 0))
     if any('메소' in text for text, _ in map_name.recognize_lines(crop, detect=True)):
         return True
 
@@ -255,7 +353,9 @@ def has_label(frame, box):
     else:
         left, right = x, min(width, x + round(h * 1.55))
         detect = True
-    label = frame.crop((left, y, right, y + h)).convert('RGB')
+    label = frame.crop((left, y, right, y + h))
+    if label.mode != 'RGB':
+        label = label.convert('RGB')
     enlarged = label.resize((label.width * 2, label.height * 2), Image.Resampling.LANCZOS)
     enlarged = ImageOps.expand(enlarged, border=12, fill=(0, 0, 0))
     return any(''.join(text.split()) == '메소' and score >= MIN_SCORE
@@ -267,6 +367,7 @@ class Reader:
 
     RECHECK_SECONDS = 30.0
     MAX_REJECTED = 128
+    _MISSED_FRAME_MAX = 8
 
     def __init__(self, arbiter=None, manual_roi=None):
         self.box = None
@@ -281,6 +382,7 @@ class Reader:
         self.hinted = None
         self.last_crop = None
         self.last_diag = None
+        self._missed_frames = OrderedDict()
 
     def set_manual_roi(self, manual_roi):
         self.manual_roi = manual_roi
@@ -290,6 +392,16 @@ class Reader:
         self.label_verified = None
         self.rejected.clear()
         self.hinted = None
+        self._missed_frames.clear()
+
+    @staticmethod
+    def _frame_signature(frame):
+        from PIL import Image
+        tw, th = min(160, frame.width), min(90, frame.height)
+        thumb = frame.resize((tw, th), Image.Resampling.NEAREST)
+        if thumb.mode not in ('RGB', 'L'):
+            thumb = thumb.convert('RGB')
+        return frame.size, hashlib.blake2b(thumb.tobytes(), digest_size=16).digest()
 
     @staticmethod
     def signature(frame, box):
@@ -411,6 +523,7 @@ class Reader:
         if self.box is not None and self.cached is not None:
             signature = self.signature(frame, self.box)
             if signature == self.cached[0]:
+                self._missed_frames.clear()
                 self.last_crop = self.preview_crop(frame, self.box)
                 self.last_diag = {'mode': 'auto', 'status': 'ok',
                                   'reason': f'인벤토리 메소 칸 인식 유지 ({self.cached[1]:,})',
@@ -421,9 +534,22 @@ class Reader:
         self.rejected = {box: item for box, item in self.rejected.items()
                          if now - item[0] < self.RECHECK_SECONDS}
 
+        frame_sig = None
+        if old_box is None and self._missed_frames:
+            frame_sig = self._frame_signature(frame)
+            entry = self._missed_frames.get(frame_sig)
+            if entry is not None:
+                missed_at, missed_diag = entry
+                if 0 <= now - missed_at < self.RECHECK_SECONDS:
+                    self._missed_frames.move_to_end(frame_sig)
+                    self.last_diag = dict(missed_diag)
+                    return None
+                del self._missed_frames[frame_sig]
+
         if old_box is not None:
             value = self.check(frame, old_box, now)
             if value is not None or self.needs_recheck:
+                self._missed_frames.clear()
                 return value
         boxes = white_boxes(frame)
         checked = 0
@@ -432,6 +558,7 @@ class Reader:
                 checked += 1
                 value = self.check(frame, box, now)
                 if value is not None or self.needs_recheck:
+                    self._missed_frames.clear()
                     return value
         if not boxes and old_box is None:
             reason = '흰색 칸 없음 · 인벤토리가 닫혀 있거나 가려짐'
@@ -441,6 +568,15 @@ class Reader:
             reason = '인벤토리 메소 칸 대기 중'
         self.last_diag = {'mode': 'auto', 'status': 'missing', 'reason': reason,
                           'frame_size': frame.size, 'box': None, 'value': None, 'candidates': len(boxes)}
+        if old_box is None:
+            if frame_sig is None:
+                frame_sig = self._frame_signature(frame)
+            self._missed_frames.pop(frame_sig, None)
+            if len(self._missed_frames) >= self._MISSED_FRAME_MAX:
+                self._missed_frames.popitem(last=False)
+            self._missed_frames[frame_sig] = (now, self.last_diag)
+        else:
+            self._missed_frames.clear()
         return None
 
     def check(self, frame, box, now, *, require_label=True, mode='auto'):

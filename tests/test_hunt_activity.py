@@ -49,6 +49,9 @@ class HuntActivityTests(unittest.TestCase):
             changed.putpixel((390, 250), (0, 0, 0))
             hunt_activity.read(changed, cache)
             self.assertEqual(recognize.call_count, 2)
+            # Cycling back to a previously seen frame still reuses the bounded LRU entry.
+            hunt_activity.read(frame.copy(), cache)
+            self.assertEqual(recognize.call_count, 2)
         with mock.patch('map_name.recognize_lines', return_value=lines) as recognize:
             hunt_activity.read(frame)
             hunt_activity.read(frame)

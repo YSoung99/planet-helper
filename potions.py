@@ -10,7 +10,7 @@ Optional name / unit-cost overrides are stored as slots carrying that signature 
 by the old manual region flow (icon template file + ROI) are migrated onto a signature the first time
 their icon is found on the bar, so nothing the user configured is lost.
 """
-from collections import deque
+from collections import OrderedDict, deque
 from functools import lru_cache
 from base64 import b64encode
 import hashlib
@@ -30,6 +30,7 @@ MAX_SLOTS = 8
 CONFIRMATION_GAP = 12.0
 LARGE_DROP_THRESHOLD = 50
 SCAN_INTERVAL = 2.0
+_CELL_CACHE_MAX = 8
 GRID_ROWS, GRID_COLS = 2, 4
 GRID_MIN_SCORE = 0.30
 GRID_KEEP_RATIO = 0.75
@@ -44,6 +45,7 @@ ICON_FILE_RE = re.compile(r'^[A-Za-z0-9._-]{1,64}\.png$')
 _rec_engine = None
 _rec_checked = False
 _rec_lock = threading.Lock()
+_dilate_kernel_3x3 = None
 ROLLBACK_WINDOW = 30.0
 # Depletion forecast: wait for a stable usage rate, then warn when a slot runs low.
 ETA_MIN_USED = 5
@@ -286,7 +288,8 @@ def _box_digit_strip(frame, box):
         top = y + round(h * 0.52)
         h = max(8, (y + h) - top)
         y = top
-    return frame.crop((x, y, x + w, y + h)).convert('RGB')
+    crop = frame.crop((x, y, x + w, y + h))
+    return crop if crop.mode == 'RGB' else crop.convert('RGB')
 
 
 def crop_digit_strip(frame, roi):
@@ -432,17 +435,24 @@ def cell_digit_strip(cell):
     without such strokes in its left part (empty cell, skill art, the "줍기" button) is not read at all.
     Saturated icon art is whitened so a potion bottle next to the digits is not misread as text.
     """
+    global _dilate_kernel_3x3
     import cv2
     import numpy as np
     from PIL import Image
 
     top = round(cell.height * 0.60)
-    strip = np.asarray(cell.convert('RGB').crop((0, top, cell.width, cell.height))).copy()
+    rgb_cell = cell if cell.mode == 'RGB' else cell.convert('RGB')
+    strip = np.asarray(rgb_cell)[top:].copy()
+    lh = int(strip.shape[0] * 0.6)
+    lw = max(4, int(cell.width * 0.3))
     white = strip.min(axis=2) >= 200
+    if int(white[:lh, :lw].sum()) < 10:
+        return None
     black = strip.max(axis=2) <= 80
-    stroke = white & (cv2.dilate(black.astype(np.uint8), np.ones((3, 3), np.uint8)) > 0)
-    left = stroke[:int(strip.shape[0] * 0.6), :max(4, int(cell.width * 0.3))]
-    if int(left.sum()) < 10:
+    if _dilate_kernel_3x3 is None:
+        _dilate_kernel_3x3 = np.ones((3, 3), np.uint8)
+    stroke = white & (cv2.dilate(black.astype(np.uint8), _dilate_kernel_3x3) > 0)
+    if int(stroke[:lh, :lw].sum()) < 10:
         return None
     hsv = cv2.cvtColor(strip, cv2.COLOR_RGB2HSV)
     strip[(hsv[:, :, 1] >= 90) & (hsv[:, :, 2] >= 60)] = 255
@@ -472,7 +482,7 @@ def icon_signature(cell):
     import cv2
     import numpy as np
 
-    rgb = np.asarray(cell.convert('RGB'))
+    rgb = np.asarray(cell if cell.mode == 'RGB' else cell.convert('RGB'))
     hsv = cv2.cvtColor(rgb, cv2.COLOR_RGB2HSV)
     vivid = (hsv[:, :, 1] >= 90) & (hsv[:, :, 2] >= 60)
     height, width = vivid.shape
@@ -539,7 +549,7 @@ def _recognize_count(crop, ocr_fn=None, *, arbiter=None, prev_value=None, min_sc
         if ocr_fn is not None:
             return ocr_fn(img)
         if engine is not None:
-            arr = np.asarray(img.convert('RGB'))
+            arr = np.asarray(img if img.mode == 'RGB' else img.convert('RGB'))
             with lock:
                 res = engine(arr) if is_native else engine(arr, use_det=False, use_rec=True)
             txts = getattr(res, 'txts', None)
@@ -751,7 +761,7 @@ class Reader:
         self._lock = threading.Lock()
         self._grid = None          # (frame_size, grid, score)
         self._grid_failed = None   # (frame_size, monotonic time of last failed search, region digest)
-        self._cell_cache = {}      # cell index -> (size, digest, value)
+        self._cell_cache = {}      # cell index -> OrderedDict[(size, digest), value] (max _CELL_CACHE_MAX)
         self._cell_values = {}     # cell index -> last valid int reading
         self._identities = []      # discovery order: {'sig', 'number', 'value', 'cell'}
         self.capture_previews = False
@@ -862,20 +872,27 @@ class Reader:
         if grid is None:
             return []
         counted = []  # (cell index, box, cell image, value)
+        sigs = {}
         for index, box in enumerate(grid_cells(grid)):
             x, y, w, h = box
-            cell = frame.crop((x, y, x + w, y + h)).convert('RGB')
+            cell = frame.crop((x, y, x + w, y + h))
+            if cell.mode != 'RGB':
+                cell = cell.convert('RGB')
             strip = cell_digit_strip(cell)
             if strip is None:
                 self._cell_cache.pop(index, None)
                 continue
             digest = hashlib.blake2b(strip.tobytes(), digest_size=16).digest()
-            cached = self._cell_cache.get(index)
-            if cached is not None and cached[0] == strip.size and cached[1] == digest:
-                value = cached[2]
+            cache_key = (strip.size, digest)
+            cell_lru = self._cell_cache.get(index)
+            if cell_lru is not None and cache_key in cell_lru:
+                cell_lru.move_to_end(cache_key)
+                value = cell_lru[cache_key]
             else:
                 # The previous count follows the icon, not the hotkey cell, so moving a potion is no "drop".
-                known = next((i for i in self._identities if same_icon(i['sig'], icon_signature(cell))), None)
+                sig = icon_signature(cell)
+                sigs[index] = sig
+                known = next((i for i in self._identities if same_icon(i['sig'], sig)), None)
                 value, pending = _recognize_count(
                     strip, ocr_fn=self.ocr_fn, arbiter=self.arbiter,
                     prev_value=known['value'] if known else self._cell_values.get(index),
@@ -884,14 +901,23 @@ class Reader:
                 if value is not None:
                     self._cell_values[index] = value
                 if value is not None or not pending:
-                    self._cell_cache[index] = (strip.size, digest, value)
+                    if cell_lru is None:
+                        cell_lru = OrderedDict()
+                        self._cell_cache[index] = cell_lru
+                    cell_lru[cache_key] = value
+                    cell_lru.move_to_end(cache_key)
+                    if len(cell_lru) > _CELL_CACHE_MAX:
+                        cell_lru.popitem(last=False)
             if value is not None:
                 counted.append((index, box, cell, value))
         self._migrate_legacy(frame, slots, counted)
         names = self._name_resolver(slots)
         readings = []
         for index, _, cell, value in counted:
-            item = self._identity_for(icon_signature(cell), index, value)
+            sig = sigs.get(index)
+            if sig is None:
+                sig = icon_signature(cell)
+            item = self._identity_for(sig, index, value)
             if self.capture_previews and 'preview' not in item:
                 w, h = cell.size
                 art = cell.crop((round(w * .12), round(h * .21), round(w * .90), round(h * .68)))

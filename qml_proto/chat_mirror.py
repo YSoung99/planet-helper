@@ -8,6 +8,7 @@ import json
 import threading
 import time
 
+import cv2
 import numpy as np
 from PIL import Image
 from PySide6.QtCore import QObject, Signal, Slot, Property
@@ -21,10 +22,41 @@ NOTICES = ('74c3fc', '80cafa', 'ffff54', 'fffd39')
 LIMIT = 60
 
 
+_NOTICE_RGB = tuple(tuple(bytes.fromhex(n)) for n in NOTICES)
+_ALPHA_LUT = np.clip(300 - 4 * np.arange(256, dtype=np.int16), 0, 255).astype(np.uint8)
+
+
 def _rgb_array(image):
     if isinstance(image, np.ndarray):
         return image
     return np.asarray(image if image.mode == 'RGB' else image.convert('RGB'))
+
+
+def _find_input_box(arr, y_start, h, w):
+    strip = arr[y_start:, w//4:w//2:4]
+    white_mask = cv2.inRange(strip, (220, 220, 220), (255, 255, 255))
+    col_sums = cv2.reduce(white_mask, 1, cv2.REDUCE_SUM, dtype=cv2.CV_32S).ravel()
+    white = col_sums > (255 * 0.78 * strip.shape[1])
+    # Preserve exact > .78 boundary when strip.shape[1] divides cleanly, or verify:
+    edges = np.flatnonzero(np.diff(white, prepend=False, append=False))
+    for start, end in reversed(edges.reshape(-1, 2)):
+        abs_start = y_start + int(start)
+        abs_end = y_start + int(end)
+        dist = h - abs_start
+        if not .22 * dist <= abs_end - abs_start <= .49 * dist or dist < 36:
+            continue
+        # New blue recipient button and old gray button have different row pitches.
+        button = arr[abs_start:abs_end, int(dist*.08):int(dist*.97)]
+        b_btn = button[:, :, 2]
+        r_btn = button[:, :, 0]
+        blue = ((b_btn > 35) & (r_btn < b_btn - 35)).mean() > .22
+        pitch = dist * (.237 if blue else .268)
+        bottom = abs_start - (.33 if blue else .475)*pitch
+        if bottom < 3*pitch:
+            continue
+        return [(0, round(bottom-i*pitch), min(w, round((36.3 if blue else 33.5)*pitch)), round(bottom-(i-1)*pitch))
+                for i in (3, 2, 1)]
+    return None
 
 
 def locate(image):
@@ -34,22 +66,12 @@ def locate(image):
     if w < 140 or h < 75:
         return
     # Sample inside the editable portion, away from the recipient and scrollbar.
-    strip = arr[:, w//4:w//2:4]
-    white = (strip.min(axis=2) >= 220).mean(axis=1) > .78
-    edges = np.flatnonzero(np.diff(white, prepend=False, append=False))
-    for start, end in reversed(edges.reshape(-1, 2)):
-        dist = h - start
-        if not .22 * dist <= end - start <= .49 * dist or dist < 36:
-            continue
-        # New blue recipient button and old gray button have different row pitches.
-        button = arr[int(start):int(end), int(dist*.08):int(dist*.97)]
-        blue = (button[:, :, 2].astype(int) - button[:, :, 0] > 35).mean() > .22
-        pitch = dist * (.237 if blue else .268)
-        bottom = start - (.33 if blue else .475)*pitch
-        if bottom < 3*pitch:
-            continue
-        return [(0, round(bottom-i*pitch), min(w, round((36.3 if blue else 33.5)*pitch)), round(bottom-(i-1)*pitch))
-                for i in (3, 2, 1)]
+    # Input box is normally in the lower portion of the ROI; check there first.
+    if h >= 160:
+        found = _find_input_box(arr, h // 2, h, w)
+        if found is not None:
+            return found
+    return _find_input_box(arr, 0, h, w)
 
 
 def rgb(hexcode):
@@ -72,12 +94,13 @@ def distance(a, b):
 
 
 def _dilate1(mask):
-    padded = np.pad(mask, 1, mode='constant', constant_values=False)
-    return (
-        padded[:-2, :-2] | padded[:-2, 1:-1] | padded[:-2, 2:] |
-        padded[1:-1, :-2] | padded[1:-1, 1:-1] | padded[1:-1, 2:] |
-        padded[2:, :-2] | padded[2:, 1:-1] | padded[2:, 2:]
-    )
+    v = mask.copy()
+    v[1:] |= mask[:-1]
+    v[:-1] |= mask[1:]
+    out = v.copy()
+    out[:, 1:] |= v[:, :-1]
+    out[:, :-1] |= v[:, 1:]
+    return out
 
 
 @dataclass(eq=False)
@@ -85,6 +108,20 @@ class Line:
     color: str
     ink: np.ndarray
     alpha: np.ndarray | None = None
+
+    def _count(self):
+        cnt = getattr(self, '_cnt', None)
+        if cnt is None:
+            cnt = int(np.count_nonzero(self.ink))
+            self._cnt = cnt
+        return cnt
+
+    def _dilated(self):
+        dil = getattr(self, '_dil', None)
+        if dil is None:
+            dil = _dilate1(self.ink)
+            self._dil = dil
+        return dil
 
     def matches(self, other):
         if not other or distance(rgb(self.color), rgb(other.color)) > 20:
@@ -99,8 +136,8 @@ class Line:
             return False
         if a.shape == b.shape and np.array_equal(a, b):
             return True
-        cnt_a = int(np.count_nonzero(a))
-        cnt_b = int(np.count_nonzero(b))
+        cnt_a = self._count()
+        cnt_b = other._count()
         total = cnt_a + cnt_b
         if total == 0:
             return True
@@ -136,7 +173,7 @@ class Line:
                 candidates.append((strict_err, dy, dx, y0a, y0b, x0a, x0b, h, w))
         if not candidates:
             return False
-        da, db = _dilate1(a), _dilate1(b)
+        da, db = self._dilated(), other._dilated()
         for _, _, _, y0a, y0b, x0a, x0b, h, w in sorted(candidates)[:6]:
             pa = a[y0a:y0a+h, x0a:x0a+w]
             pb = b[y0b:y0b+h, x0b:x0b+w]
@@ -160,33 +197,50 @@ def read_line(row):
     h, w = a.shape[:2]
     if h < 8 or w < 5*h:
         return
-    r, g, b = a[h//5:4*h//5:2, ::4].astype(np.int16).transpose(2, 0, 1)
-    banner = ((r > 140) & (r-g > 23) & (b-g > 5)) | ((r > 150) & (g > 120) & (g-b > 60))
-    if banner.mean() > .27:
-        return
+    sub = a[h//5:4*h//5:2, ::4]
+    r = sub[:, :, 0]
+    if np.count_nonzero(r > 140) > .27 * r.size:
+        g, b = sub[:, :, 1], sub[:, :, 2]
+        banner = ((r > 140) & (g < r - 23) & (b > 5) & (g < b - 5)) | ((r > 150) & (g > 120) & (b < g - 60))
+        if banner.mean() > .27:
+            return
     # Vote on the dominant bright glyph color near the start of the line.
     head = a[h//9:h-h//9, :min(w, 14*h):2]
     # Dim violet text may have no component above 232. Avoid collecting
     # arbitrary midtones in the moving game background.
-    r0, g0, b0 = head.astype(np.int16).transpose(2, 0, 1)
-    violet = (b0 >= 194) & (b0 >= r0) & (r0 > g0+10) & (b0 > g0+45)
-    orange = (r0 >= 194) & (r0 > g0+28) & (g0 > b0+32)
-    pixels = head[(head.max(axis=2) >= 232) | violet | orange]
+    r0, g0, b0 = head[:, :, 0], head[:, :, 1], head[:, :, 2]
+    cands = (r0 >= 194) | (g0 >= 232) | (b0 >= 194)
+    px = head[cands]
+    if len(px) < h:
+        return
+    pr, pg, pb = px[:, 0], px[:, 1], px[:, 2]
+    keep = (
+        (pr >= 232) | (pg >= 232) | (pb >= 232)
+        | ((pb >= 194) & (pb >= pr) & (pr > 10) & (pg < pr - 10) & (pg < pb - 45))
+        | ((pr >= 194) & (pg < pr - 28) & (pg > 32) & (pb < pg - 32))
+    )
+    pixels = px[keep]
     if len(pixels) < h:
         return
-    colors = pixels.astype(np.uint32) @ np.array([65536, 256, 1], dtype=np.uint32)
+    colors = (pixels[:, 0].astype(np.uint32) << 16) | (pixels[:, 1].astype(np.uint32) << 8) | pixels[:, 2]
     vals, counts = np.unique(colors, return_counts=True)
     j = counts.argmax()
     if counts[j] < max(8, h*h*.026):
         return
-    color = f'{vals[j]:06x}'
-    target = rgb(color)
-    if any(distance(target, rgb(n)) < 19 for n in NOTICES):
-        return
-    error = np.abs(a.astype(np.int16) - np.asarray(target, dtype=np.int16)).max(axis=2)
-    mask = error <= 19
+    val = int(vals[j])
+    color = f'{val:06x}'
+    tr, tg, tb = (val >> 16) & 255, (val >> 8) & 255, val & 255
+    for nr, ng, nb in _NOTICE_RGB:
+        if max(abs(tr - nr), abs(tg - ng), abs(tb - nb)) < 19:
+            return
+    mask_u8 = cv2.inRange(
+        a,
+        (max(0, tr - 19), max(0, tg - 19), max(0, tb - 19)),
+        (min(255, tr + 19), min(255, tg + 19), min(255, tb + 19)),
+    )
     # Ignore stray bright pixels beyond the end of a line.
-    cols = np.flatnonzero(mask.sum(axis=0) >= max(2, h//10))
+    col_sums = cv2.reduce(mask_u8, 0, cv2.REDUCE_SUM, dtype=cv2.CV_32S).ravel()
+    cols = np.flatnonzero(col_sums >= 255 * max(2, h // 10))
     if not len(cols) or cols[0] > h*2:
         return
     gaps = np.flatnonzero(np.diff(cols) > h*2)
@@ -194,13 +248,18 @@ def read_line(row):
     if last-cols[0] < h*1.1:
         return
     span = slice(max(0, cols[0]-1), last+2)
-    mask = mask[:, span]
-    rows = np.flatnonzero(mask.sum(axis=1) >= 2)
-    if not len(rows) or not h*.35 <= rows[-1]-rows[0]+1 <= h*.98 or mask.mean() > .55:
+    mask_span = mask_u8[:, span]
+    row_sums = cv2.reduce(mask_span, 1, cv2.REDUCE_SUM, dtype=cv2.CV_32S).ravel()
+    rows = np.flatnonzero(row_sums >= 510)
+    if not len(rows) or not h*.35 <= rows[-1]-rows[0]+1 <= h*.98:
+        return
+    if int(row_sums.sum()) > 255 * 0.55 * mask_span.size:
         return
     glyphs = slice(rows[0], rows[-1]+1)
-    alpha = np.clip(300 - 4*error[glyphs, span], 0, 255).astype(np.uint8)
-    return Line(color, mask[glyphs].copy(), alpha)
+    diff = cv2.absdiff(a[glyphs, span], np.array((tr, tg, tb), dtype=np.uint8))
+    error = np.maximum(np.maximum(diff[:, :, 0], diff[:, :, 1]), diff[:, :, 2])
+    alpha = _ALPHA_LUT[error]
+    return Line(color, (mask_span[glyphs] > 0).copy(), alpha)
 
 
 def read_frame(image):

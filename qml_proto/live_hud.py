@@ -9,6 +9,19 @@ from pathlib import Path
 
 from PySide6.QtCore import QTimer, Qt
 
+_HUD_KEYS = (
+    'running', 'statusText', 'statusTone', 'statusDetail', 'recognitionDetail',
+    'staleAge', 'observedExp', 'expRemaining', 'expRemainingShort', 'expRemainingPercent',
+    'level', 'progress', 'progressKnown', 'eta', 'etaDetail', 'huntTime', 'huntTimeDetail',
+    'totalExp', 'minuteGain', 'minuteGainHeld', 'minuteGainTip', 'minuteGainAsOf',
+    'expBars', 'mesoChip', 'mesoTone', 'mesoRate', 'mesoTip', 'mesoNet', 'mesoStatus',
+    'mesoPrompt', 'potionSummary', 'potionChip', 'potionTip', 'potionCost', 'potionCards',
+    'goalChip', 'buffChip', 'mapChip', 'recentAvailable',
+    'average', 'averageTip', 'recentSix', 'recentFull', 'recentHeading', 'recentTip',
+    'recentHasUnit', 'recentProjected', 'deltaText', 'deltaDown',
+    'threeMinuteAverage', 'threeMinuteTip', 'threeMinutePeriod', 'threeMinuteAsOf',
+)
+
 
 def production_channel():
     if sys.platform == 'darwin':
@@ -91,7 +104,16 @@ class LiveHud:
         self._icon_uri_cache = {}
         self._potion_cards_key = None
         self._potion_cards_value = []
+        self._eta_result = None
+        self._last_snap = None
+        self._reading_cache_key = None
+        self._reading_cache_val = ('', '', '', '', 'Lv. —', 0.0)
+        self._status_detail_key = None
+        self._status_detail_val = ''
+        self._potion_cost_key = None
+        self._potion_cost_has = False
         self._production = production_channel()
+        self._update_supported = self.update_supported()
         self.lock = DataLock(data_dir)
         if not self.lock.acquire():
             raise RuntimeError('QML이 이미 실행 중이에요.')
@@ -106,6 +128,54 @@ class LiveHud:
             from chat_mirror import ChatMirror
             self.chat = ChatMirror(self.controller, data_dir)
             self.worker = threading.Thread(target=self.controller.worker, name='qml-capture', daemon=True)
+            c = self.controller
+            self._sync_getters = (
+                c.repeat_button.isEnabled,
+                c.repeat_status.text,
+                c.recent_six.text,
+                c.six_heading.text,
+                c.recent_six.toolTip,
+                c.compact_average.text,
+                c.compact_average.toolTip,
+                c.six_badge.text,
+                c.six_badge.property,
+                c.six_label.text,
+                c.six_label.toolTip,
+                c.meso_delta_label.text,
+                c.footer.text,
+                c.footer.toolTip,
+                c.timer_label.text,
+                c.time_info.text,
+                c.total_label.text,
+                c.recent_minute.text,
+                c.recent_minute.toolTip,
+                c.compact_meso_chip.text,
+                c.compact_meso_chip.property,
+                c.meso_rate_pill.isHidden,
+                c.meso_rate_pill.text,
+                c.compact_meso_chip.toolTip,
+                c.meso_label.text,
+                c.meso_change_prompt.isHidden,
+                c.meso_change_prompt.text,
+                c.potion_label.isHidden,
+                c.potion_label.text,
+                c.potion_chip.isHidden,
+                c.potion_chip.text,
+                c.potion_chip.toolTip,
+                c.potion_cost_value.text,
+                c.compact_goal_chip.text,
+                c.buff_warn_chip.text,
+                c.compact_map_chip.text,
+                c.recent_button.isEnabled,
+                c.jev_status.isHidden,
+                c.jev_status.text,
+                c.stall_label.isHidden,
+                c.stall_label.text,
+                c.buff_label.isHidden,
+                c.buff_label.text,
+                c.drive_chip.isHidden,
+                c.drive_chip.text,
+            )
             self.controller.timer.timeout.connect(self.sync)
             self.sync()
         except Exception:
@@ -248,7 +318,8 @@ class LiveHud:
         if not timer.isActive():
             return
         c = self.controller
-        active = c.running or not c.events.empty() or (c.session.started is not None and c.session.ended is None)
+        s = c.session
+        active = c.running or (s.started is not None and s.ended is None) or not c.events.empty()
         target = 250 if active else 1000
         if timer.interval() != target:
             timer.setInterval(target)
@@ -515,43 +586,56 @@ class LiveHud:
             self.lock.close()
 
     def level_forecast(self, session, now, stale_age):
-        level_outlook = self._level_outlook
-
         if session.blocked or not session.samples:
             return '—', ''
         if stale_age:
             return (self.hud.eta, self.hud.etaDetail) if self._exp_session == session.session_id else ('—', '')
-        key = (session.session_id, session.level, session.ended, int(session.samples[-1][0] // 5))
-        if key != self._eta_key:
-            self._eta_key = key
-            self._eta_rate = session.rate_estimate(now, window=90)
-        rate = self._eta_rate
+        key = (session.session_id, session.level, session.ended, int(session.samples[-1][0] // 5), session.total)
+        if key == self._eta_key and self._eta_result is not None:
+            return self._eta_result
+        self._eta_key = key
+        self._eta_rate = rate = session.rate_estimate(now, window=90)
+        level_outlook = self._level_outlook
         if rate['recent_status'] == 'ready':
             if not rate['recent']:
-                return '—', '최근 구간 EXP 증가 없음'
+                res = ('—', '최근 구간 EXP 증가 없음')
+                self._eta_result = res
+                return res
             outlook = level_outlook({**rate, 'cumulative': rate['recent']}, session)
             basis = f"최근 {round(rate['recent_seconds'])}초 기준"
         else:
             outlook = level_outlook(rate, session)
             basis = '누적 기준 · 최근 구간 부족'
-        return (outlook['eta'], f"{outlook['detail']} · {basis}") if outlook['eta'] else ('—', '')
+        res = (outlook['eta'], f"{outlook['detail']} · {basis}") if outlook['eta'] else ('—', '')
+        self._eta_result = res
+        return res
 
     def potion_cards(self, now):
-        potions = self._potions
         controller = self.controller
         session = controller.session
+        potions_state = session.potions
+        items = potions_state.items
+        if not items:
+            if self._potion_cards_key is not None:
+                self._potion_cards_key = None
+                self._potion_cards_value = []
+            return self._potion_cards_value
+        potions = self._potions
         slots = controller.potion_slots
-        previews = controller.potion_reader.preview_icons(slots)
-        items = session.potions.items
-        active_elapsed = session.active_elapsed(now) if session.started is not None else 0.0
-        minutes = session.potions.minutes_left(active_elapsed)
+        previews = controller.potion_reader.preview_icons(slots) if slots else {}
+        eta_min = potions.ETA_MIN_USED
+        if session.started is not None and any(it['used'] >= eta_min for it in items.values()):
+            active_elapsed = session.active_elapsed(now)
+            minutes = potions_state.minutes_left(active_elapsed)
+        else:
+            minutes = {}
         key = (
             session.session_id,
-            frozenset(session.potions.stale),
+            frozenset(potions_state.stale),
             tuple((name, item['end'], item['used'], item.get('auto')) for name, item in items.items()),
-            tuple((slot['name'], slot.get('icon')) for slot in slots),
-            tuple(sorted(previews.items())),
-            tuple((name, potions.format_minutes(mins), mins <= potions.LOW_SUPPLY_MINUTES) for name, mins in sorted(minutes.items())),
+            tuple((slot['name'], slot.get('icon')) for slot in slots) if slots else (),
+            tuple(previews.items()) if previews else (),
+            tuple(minutes.items()) if minutes else (),
         )
         if key == self._potion_cards_key:
             return self._potion_cards_value
@@ -573,7 +657,7 @@ class LiveHud:
                         cached_uri = ''
                 icon = cached_uri
             remaining = minutes.get(name)
-            stale = name in session.potions.stale
+            stale = name in potions_state.stale
             detail = f"사용 {item['used']:,}개"
             if remaining is not None:
                 eta = '1분 미만' if 0 < remaining < 1 else potions.format_minutes(remaining)
@@ -596,17 +680,43 @@ class LiveHud:
         short_exp = self._short_exp
 
         c = self.controller
-        goal_val = c.goal_alerts.goal
+        (
+            g_repeat_ready, g_repeat_status,
+            g_recent_six, g_six_heading, g_recent_six_tip,
+            g_compact_avg, g_compact_avg_tip,
+            g_six_badge, g_six_badge_prop,
+            g_six_label, g_six_label_tip,
+            g_meso_delta, g_footer, g_footer_tip,
+            g_timer, g_time_info, g_total,
+            g_recent_min, g_recent_min_tip,
+            g_meso_chip, g_meso_chip_prop,
+            g_meso_rate_hidden, g_meso_rate, g_meso_chip_tip,
+            g_meso_label,
+            g_meso_prompt_hidden, g_meso_prompt,
+            g_potion_lbl_hidden, g_potion_lbl,
+            g_potion_chip_hidden, g_potion_chip, g_potion_chip_tip,
+            g_potion_cost,
+            g_goal_chip, g_buff_chip, g_map_chip,
+            g_recent_enabled,
+            g_jev_hidden, g_jev_text,
+            g_stall_hidden, g_stall_text,
+            g_buff_hidden, g_buff_text,
+            g_drive_hidden, g_drive_text,
+        ) = self._sync_getters
+
+        goal_alerts = c.goal_alerts
+        goal_val = goal_alerts.goal
         opacity = round(c.window_opacity * 100)
         repeat_enabled = bool(c.key_repeat.state.get('enabled'))
-        repeat_ready = c.repeat_button.isEnabled()
-        repeat_status = c.repeat_status.text()
-        update_supported = self.update_supported()
+        repeat_ready = g_repeat_ready()
+        repeat_status = g_repeat_status()
+        update_supported = self._update_supported
         update_available = bool(self.updates and self.updates.release)
+        session = c.session
         pref_state = (
             c.always_on_top, opacity, c.auto_measure, c.recent_recording, c.burning, c.buff_warn,
-            c.goal_alerts.break_minutes, goal_val, bool(c.goal_alerts.default_goal),
-            c.current_character or '', c.auto_hud, c.session.level, c.theme, c.resolved_theme,
+            goal_alerts.break_minutes, goal_val, bool(goal_alerts.default_goal),
+            c.current_character or '', c.auto_hud, session.level, c.theme, c.resolved_theme,
             c.jev_enabled, c.jev_full_screen, repeat_enabled, repeat_ready, repeat_status,
             update_supported, update_available,
         )
@@ -616,66 +726,94 @@ class LiveHud:
                 pinned=c.always_on_top, opacity=opacity,
                 autoMeasure=c.auto_measure, recent=c.recent_recording,
                 burning=c.burning, buffWarning=c.buff_warn,
-                breakMinutes=c.goal_alerts.break_minutes, breakChoices=list(goals.BREAK_CHOICES),
+                breakMinutes=goal_alerts.break_minutes, breakChoices=list(goals.BREAK_CHOICES),
                 goal=f'{goal_val:,}' if goal_val else '',
-                goalReusable=bool(c.goal_alerts.default_goal), character=c.current_character or '',
-                autoHud=c.auto_hud, manualLevel=c.session.level,
+                goalReusable=bool(goal_alerts.default_goal), character=c.current_character or '',
+                autoHud=c.auto_hud, manualLevel=session.level,
                 theme=c.theme, resolvedTheme=c.resolved_theme,
                 jev=c.jev_enabled, jevFullScreen=c.jev_full_screen,
                 repeatEnabled=repeat_enabled,
                 repeatReady=repeat_ready, repeatStatus=repeat_status,
                 updateSupported=update_supported, updateAvailable=update_available,
             )
-        session = c.session
         reading = session.last
         if session.restored and session.rows and reading and reading[0] < 0:
             reading = session.rows[-1][1:3]
         has_reading = bool(reading and reading[0] >= 0)
         now = c._monotonic()
-        age = now - session.samples[-1][0] if session.samples else 0
+        samples = session.samples
+        age = now - samples[-1][0] if samples else 0
         # The controller starts marking accepted observations as delayed after five seconds.
         stale_age = int(age) if c.running and not session.blocked and age > 5 else 0
         eta, eta_detail = self.level_forecast(session, now, stale_age) if has_reading else ('—', '')
-        remaining = max(0, session.total - reading[0]) if has_reading and session.total else None
-        recent = (c.recent_six.text() or '—') if has_reading else '—'
-        digits = recent.replace(',', '')
-        use_man = digits.isdigit() and int(digits) >= 10_000
-        recent_heading = c.six_heading.text() if has_reading else ''
-        recent_tip = c.recent_six.toolTip() if has_reading else ''
-        as_of = session.ended if session.ended is not None else now
-        six_contains_gap = (
-            has_reading and (digits.isdigit() or recent.endswith('억'))
-            and session.started is not None and not c._six_projected
-            and session.last_gap is not None and as_of - session.started >= 360
-            and session.last_gap[1] > as_of - 360
-        )
-        if six_contains_gap:
-            recent_heading = '6분 참고 · 공백 포함'
-            recent_tip = f'{recent_tip} · 인식 공백이 있는 구간의 참고값'
-        exp_fields = {
-            'average': (c.compact_average.text() or '—') if has_reading else '—',
-            'averageTip': c.compact_average.toolTip() if has_reading else '',
-            'recentSix': f'{int(digits) // 10_000:,}' if use_man else recent,
-            'recentFull': recent,
-            'recentHeading': recent_heading,
-            'recentTip': recent_tip,
-            'recentHasUnit': use_man,
-            'recentProjected': has_reading and c._six_projected,
-            'deltaText': c.six_badge.text() if has_reading and not six_contains_gap else '',
-            'deltaDown': c.six_badge.property('tone') == 'down',
-            'threeMinuteAverage': (c.six_label.text() or '—') if has_reading else '—',
-            'threeMinuteTip': c.six_label.toolTip() if has_reading else '',
-            'threeMinutePeriod': int(c.recent_rate_period) if has_reading else 0,
-            'threeMinuteAsOf': c.recent_rate_asof if has_reading else '',
-        }
+
+        if has_reading:
+            r_key = (reading, session.total, session.level)
+            if r_key != self._reading_cache_key:
+                self._reading_cache_key = r_key
+                remaining = max(0, session.total - reading[0]) if session.total else None
+                self._reading_cache_val = (
+                    f'EXP {reading[0]:,} · {reading[1]:.2f}%',
+                    f'{remaining:,} EXP' if remaining is not None else '',
+                    short_exp(remaining) if remaining is not None else '',
+                    f'{remaining/session.total:.2%}' if remaining is not None else '',
+                    f'Lv.{session.level}',
+                    reading[1],
+                )
+            obs_exp, exp_rem, exp_rem_short, exp_rem_pct, level_str, progress_val = self._reading_cache_val
+        else:
+            obs_exp, exp_rem, exp_rem_short, exp_rem_pct, level_str, progress_val = '', '', '', '', 'Lv. —', 0.0
+
         if stale_age and self._exp_session == session.session_id:
-            exp_fields = {field: getattr(self.hud, field) for field in exp_fields}
+            hud = self.hud
+            exp_vals = (
+                hud.average, hud.averageTip, hud.recentSix, hud.recentFull,
+                hud.recentHeading, hud.recentTip, hud.recentHasUnit, hud.recentProjected,
+                hud.deltaText, hud.deltaDown, hud.threeMinuteAverage, hud.threeMinuteTip,
+                hud.threeMinutePeriod, hud.threeMinuteAsOf,
+            )
+        elif has_reading:
+            recent = g_recent_six() or '—'
+            digits = recent.replace(',', '')
+            use_man = digits.isdigit() and int(digits) >= 10_000
+            recent_heading = g_six_heading()
+            recent_tip = g_recent_six_tip()
+            as_of = session.ended if session.ended is not None else now
+            six_contains_gap = (
+                (digits.isdigit() or recent.endswith('억'))
+                and session.started is not None and not c._six_projected
+                and session.last_gap is not None and as_of - session.started >= 360
+                and session.last_gap[1] > as_of - 360
+            )
+            if six_contains_gap:
+                recent_heading = '6분 참고 · 공백 포함'
+                recent_tip = f'{recent_tip} · 인식 공백이 있는 구간의 참고값'
+            exp_vals = (
+                g_compact_avg() or '—',
+                g_compact_avg_tip(),
+                f'{int(digits) // 10_000:,}' if use_man else recent,
+                recent,
+                recent_heading,
+                recent_tip,
+                use_man,
+                c._six_projected,
+                '' if six_contains_gap else g_six_badge(),
+                g_six_badge_prop('tone') == 'down',
+                g_six_label() or '—',
+                g_six_label_tip(),
+                int(c.recent_rate_period),
+                c.recent_rate_asof,
+            )
+        else:
+            exp_vals = ('—', '', '—', '—', '', '', False, False, '', False, '—', '', 0, '')
         self._exp_session = session.session_id
-        net = c.meso_delta_label.text() or '—'
+        net = g_meso_delta() or '—'
         raw_status = c.status.get()
-        footer = c.footer.text().removeprefix('● ')
-        capture_warning = ('시작 화면 저장 실패 · 기록 폴더/용량 확인'
-                           if any(key[0] == session.session_id for key in c.capture_failures) else '')
+        footer = g_footer().removeprefix('● ')
+        capture_warning = (
+            '시작 화면 저장 실패 · 기록 폴더/용량 확인'
+            if c.capture_failures and any(key[0] == session.session_id for key in c.capture_failures) else ''
+        )
         save_warning = c.save_warning or c.audit_warning or capture_warning
         permission_warning = raw_status if raw_status.startswith('화면 기록 권한') else ''
         goal_notice = c.goal_notice[0] if c.goal_notice is not None and now < c.goal_notice[1] else ''
@@ -692,14 +830,32 @@ class LiveHud:
                 delayed = f'인식 지연 · {stale_age}초 전 값'
             if not (save_warning or permission_warning or goal_notice):
                 status = delayed
-        status_detail = '\n'.join(dict.fromkeys(filter(None, (
+        footer_tip = g_footer_tip()
+        sd_key = (
             status, session.stop_reason, c.save_warning, c.audit_warning, capture_warning,
-            delayed, goal_notice, raw_status, c.footer.toolTip(),
-        ))))
-        recognition_detail = '\n'.join(
-            label.text() for label in (c.jev_status, c.stall_label, c.buff_label, c.drive_chip)
-            if not label.isHidden() and label.text()
+            delayed, goal_notice, raw_status, footer_tip,
         )
+        if sd_key != self._status_detail_key:
+            self._status_detail_key = sd_key
+            self._status_detail_val = '\n'.join(dict.fromkeys(filter(None, sd_key)))
+        rec_parts = []
+        if not g_jev_hidden():
+            t = g_jev_text()
+            if t:
+                rec_parts.append(t)
+        if not g_stall_hidden():
+            t = g_stall_text()
+            if t:
+                rec_parts.append(t)
+        if not g_buff_hidden():
+            t = g_buff_text()
+            if t:
+                rec_parts.append(t)
+        if not g_drive_hidden():
+            t = g_drive_text()
+            if t:
+                rec_parts.append(t)
+        recognition_detail = '\n'.join(rec_parts)
         bars = c.exp_bars.values if has_reading else []
         bars_key = (has_reading, tuple(bars))
         if bars_key != self._exp_bars_key:
@@ -714,47 +870,64 @@ class LiveHud:
                 ]
             else:
                 self._exp_bars_value = []
-        self.hud.set(
-            running=c.running,
-            statusText=status,
-            statusTone='warn' if session.blocked or save_warning or permission_warning or stale_age
-            else 'ok' if c.running else '',
-            statusDetail=status_detail,
-            recognitionDetail=recognition_detail,
-            staleAge=stale_age,
-            observedExp=f'EXP {reading[0]:,} · {reading[1]:.2f}%' if has_reading else '',
-            expRemaining=f'{remaining:,} EXP' if remaining is not None else '',
-            expRemainingShort=short_exp(remaining) if remaining is not None else '',
-            expRemainingPercent=f'{remaining/session.total:.2%}' if remaining is not None else '',
-            level=f'Lv.{session.level}' if has_reading else 'Lv. —',
-            progress=reading[1] if has_reading else 0.0,
-            progressKnown=has_reading,
-            eta=eta,
-            etaDetail=eta_detail,
-            huntTime=c.timer_label.text() if session.started is not None else '00:00:00',
-            huntTimeDetail=c.time_info.text(),
-            totalExp=c.total_label.text() if has_reading else '—',
-            minuteGain=(c.recent_minute.text() or '—') if has_reading else '—',
-            minuteGainHeld=has_reading and c.minute_gain_held,
-            minuteGainTip=c.recent_minute.toolTip() if has_reading else '',
-            minuteGainAsOf=c.minute_gain_asof if has_reading else '',
-            expBars=self._exp_bars_value,
-            mesoChip=c.compact_meso_chip.text().strip() or '메소 대기',
-            mesoTone=c.compact_meso_chip.property('tone') or '',
-            mesoRate=c.meso_rate_pill.text() if not c.meso_rate_pill.isHidden() else '',
-            mesoTip=c.compact_meso_chip.toolTip(),
-            mesoNet=net,
-            mesoStatus=c.meso_label.text(),
-            mesoPrompt=c.meso_change_prompt.text() if not c.meso_change_prompt.isHidden() else '',
-            potionSummary=c.potion_label.text() if not c.potion_label.isHidden() else '',
-            potionChip=c.potion_chip.text() if not c.potion_chip.isHidden() else '',
-            potionTip=c.potion_chip.toolTip(),
-            potionCost=c.potion_cost_value.text() if session.potions.total_cost() > 0 else '—',
-            potionCards=self.potion_cards(now),
-            goalChip=c.compact_goal_chip.text(),
-            buffChip=c.buff_warn_chip.text(),
-            mapChip=c.compact_map_chip.text(),
-            recentAvailable=c.recent_button.isEnabled(),
-            **exp_fields,
+        potion_items = session.potions.items
+        if potion_items:
+            pc_key = (session.session_id, tuple((n, it['used']) for n, it in potion_items.items()))
+            if pc_key != self._potion_cost_key:
+                self._potion_cost_key = pc_key
+                self._potion_cost_has = session.potions.total_cost() > 0
+            potion_cost = g_potion_cost() if self._potion_cost_has else '—'
+        else:
+            potion_cost = '—'
+        snap = (
+            c.running,
+            status,
+            'warn' if session.blocked or save_warning or permission_warning or stale_age else 'ok' if c.running else '',
+            self._status_detail_val,
+            recognition_detail,
+            stale_age,
+            obs_exp,
+            exp_rem,
+            exp_rem_short,
+            exp_rem_pct,
+            level_str,
+            progress_val,
+            has_reading,
+            eta,
+            eta_detail,
+            g_timer() if session.started is not None else '00:00:00',
+            g_time_info(),
+            g_total() if has_reading else '—',
+            (g_recent_min() or '—') if has_reading else '—',
+            has_reading and c.minute_gain_held,
+            g_recent_min_tip() if has_reading else '',
+            c.minute_gain_asof if has_reading else '',
+            self._exp_bars_value,
+            g_meso_chip().strip() or '메소 대기',
+            g_meso_chip_prop('tone') or '',
+            g_meso_rate() if not g_meso_rate_hidden() else '',
+            g_meso_chip_tip(),
+            net,
+            g_meso_label(),
+            g_meso_prompt() if not g_meso_prompt_hidden() else '',
+            g_potion_lbl() if not g_potion_lbl_hidden() else '',
+            g_potion_chip() if not g_potion_chip_hidden() else '',
+            g_potion_chip_tip(),
+            potion_cost,
+            self.potion_cards(now),
+            g_goal_chip(),
+            g_buff_chip(),
+            g_map_chip(),
+            g_recent_enabled(),
+            *exp_vals,
         )
+        last = self._last_snap
+        if snap != last:
+            self._last_snap = snap
+            if last is None:
+                self.hud.set(**dict(zip(_HUD_KEYS, snap)))
+            else:
+                changed = {k: v for k, v, ov in zip(_HUD_KEYS, snap, last) if v != ov}
+                if changed:
+                    self.hud.set(**changed)
         self._update_timer_cadence()

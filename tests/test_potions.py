@@ -377,6 +377,43 @@ class PotionAutoDiscoveryTests(unittest.TestCase):
         self.assertEqual(reader.scan(frame, stamp=10.0), [('물약 1', 50), ('물약 2', 536)])
         self.assertEqual({p['cell'] for p in reader._identities}, {5, 6})
 
+    def test_scan_multiframe_lru_cache_avoids_repeat_ocr_and_computes_sig_once(self):
+        # 3 distinct frames (background tint cycling) with same potion counts -> only 3 OCR rounds, then 0.
+        import numpy as np
+        frames = []
+        for bg in ((185, 185, 185), (170, 175, 180), (195, 190, 185)):
+            f = synthetic_bar(cells={5: ('red', 3), 6: ('blue', 4)})
+            arr = np.asarray(f).copy()
+            for bx, by, bw, bh in potions.grid_cells(potions.locate_grid(f))[5:7]:
+                sub = arr[by:by + bh, bx:bx + bw]
+                gray_bg = (sub[:, :, 0] == 185) & (sub[:, :, 1] == 185) & (sub[:, :, 2] == 185)
+                sub[gray_bg] = bg
+            frames.append(Image.fromarray(arr))
+
+        ocr_calls = 0
+        def counting_ocr(_img):
+            nonlocal ocr_calls
+            ocr_calls += 1
+            return [('50', 0.98)]
+
+        reader = potions.Reader(ocr_fn=counting_ocr, base=None)
+        with patch.object(potions, 'icon_signature', wraps=potions.icon_signature) as sig_spy:
+            for i in range(9):
+                res = reader.scan(frames[i % 3], stamp=float(i * 3))
+                self.assertEqual(res, [('물약 1', 50), ('물약 2', 50)])
+            # 3 frames x 2 counted cells = 6 OCR calls total across 9 scans (0 calls on cycles 2 and 3)
+            self.assertEqual(ocr_calls, 6)
+            # icon_signature is called at most once per counted cell per scan (9 * 2 = 18)
+            self.assertEqual(sig_spy.call_count, 18)
+
+        # Real digit change (50 -> 49) still triggers OCR and updates reading.
+        changed = synthetic_bar(cells={5: ('red', 8), 6: ('blue', 4)})
+        reader.ocr_fn = lambda _img: [('49', 0.98)]
+        self.assertEqual(reader.scan(changed, stamp=100.0), [('물약 1', 49), ('물약 2', 50)])
+
+        reader.reset()
+        self.assertEqual(reader._cell_cache, {})
+
 
 class PotionAutoControllerTests(unittest.TestCase):
     @classmethod
