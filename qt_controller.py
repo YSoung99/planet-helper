@@ -504,6 +504,9 @@ class SharedController(MenuAndSettingsMixin, MesoAndProbesMixin, JevMixin, MapSe
         self.character_recheck_at = 0.0
         self.nickname_sample = None
         config, warning = tracker.load_settings(tracker.BASE/'settings.json') if restore else ({}, None)
+        # The hidden dialog owner is taller than the wide QML window. Keep
+        # its screen clamping from overriding the HUD coordinates on startup.
+        self.saved_hud_position = config.get('position')
         self.wide = config.get("wide", False)
         self.auto_hud = config.get('auto_hud', True)
         self.recent_recording = config.get('recent_recording', True)

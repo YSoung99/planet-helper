@@ -558,7 +558,7 @@ class QmlLinuxSupportTests(unittest.TestCase):
         self.enterContext(patch.dict(os.environ))
         self.enterContext(patch('live_hud.production_channel', return_value=True))
         settings = root / 'settings.json'
-        settings.write_text('{"position":[45,75],"compact":true,"theme":"light"}')
+        settings.write_text('{"position":[45,817],"compact":false,"wide":true,"theme":"light"}')
         trial = root / 'qml-window.json'
         trial.write_text('{"position":[1,2],"compact":false}')
         model = HudModel()
@@ -567,7 +567,7 @@ class QmlLinuxSupportTests(unittest.TestCase):
         live.controller.timer.stop()
         engine = QQmlApplicationEngine()
         try:
-            self.assertEqual(live.window_state(), {'position': [45, 75], 'compact': True})
+            self.assertEqual(live.window_state(), {'position': [45, 817], 'compact': False, 'wide': True})
             engine.rootContext().setContextProperty('hud', model)
             engine.rootContext().setContextProperty('variant', 'rail')
             engine.setInitialProperties({'compact': True})

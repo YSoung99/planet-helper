@@ -691,7 +691,7 @@ class LiveSlot:
             return None
         elif not self.repeats and self.steps < 2:
             return None
-        if self.steps and (self.current is None or self.peak > self.current):
+        if self.steps and (self.rebase or self.current is None or self.peak > self.current):
             self.baseline = self.peak
         self.pending = None
         self.accepted = stamp
@@ -1124,11 +1124,13 @@ class SessionPotions:
         return changed
 
     def observe_live(self, name, value, cost, stamp, elapsed, *, auto, rebase=False, baseline=None):
-        if baseline is not None:
-            self.observe(name, baseline, cost, stamp=stamp, auto=auto)
         if rebase and name in self.items:
-            self.items[name]['end'] = value
+            # Exclude only the unexplained jump. The subsequent small drops
+            # confirmed the new stack and are still real observed usage.
+            self.items[name]['end'] = baseline if baseline is not None else value
             self._recent_drops.pop(name, None)
+        elif baseline is not None:
+            self.observe(name, baseline, cost, stamp=stamp, auto=auto)
         changed = self.observe(name, value, cost, stamp=stamp, auto=auto)
         previous = self._last_seen.get(name)
         self._last_seen[name] = stamp

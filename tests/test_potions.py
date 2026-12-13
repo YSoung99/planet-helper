@@ -21,6 +21,19 @@ class PotionCoreTests(unittest.TestCase):
         resolve = reader._name_resolver([{'name': '물약 1'}, {'name': '물약 3'}])
         self.assertEqual([resolve({'number': n, 'sig': ''}) for n in (1, 2)], ['물약 2', '물약 4'])
 
+    def test_stack_discontinuity_keeps_subsequent_confirmed_usage(self):
+        ledger = potions.SessionPotions()
+        slot = potions.LiveSlot()
+        for stamp, raw in enumerate([98, 98, 3, 3, 3, 2, 1, 0, 0, 0]):
+            value = slot.observe(raw, stamp*2)
+            if value is not None:
+                ledger.observe_live('HP', value, 620, stamp*2, stamp*2, auto=False,
+                                    rebase=slot.rebase, baseline=slot.baseline)
+        self.assertEqual(ledger.items['HP']['end'], 0)
+        self.assertEqual(ledger.total_used(), 3)
+        self.assertEqual(ledger.total_cost(), 1860)
+        self.assertEqual(ledger.items['HP']['restocks'], 0)
+
     def test_live_refill_and_fast_continuous_consumption(self):
         ledger = potions.SessionPotions()
         slot = potions.LiveSlot()

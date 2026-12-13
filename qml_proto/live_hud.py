@@ -60,7 +60,12 @@ class LiveHud:
             hud_state = None
 
             def window_settings(self):
-                return self.hud_state or super().window_settings()
+                if self.hud_state is not None:
+                    return self.hud_state
+                state = super().window_settings()
+                if self.saved_hud_position is not None:
+                    state['position'] = self.saved_hud_position
+                return state
 
             def close(self):
                 if self.hud_window is None:
