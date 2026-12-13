@@ -217,3 +217,55 @@ class ChatControls(unittest.TestCase):
         self.assertFalse(m.state['lines'])
         win.hide()
         del win, panel, engine
+
+    def test_preview_feed_scales_strips_and_fades_only_overflowing_rows(self):
+        m = self.mirror
+        long_line = chat.read_line(strip('ffffff', length=50))
+        short_line = chat.read_line(strip('bafd8e', length=10))
+        self.assertTrue(long_line and short_line)
+        m.accept(0, 1, [long_line, short_line, None], '채팅')
+
+        model = HudModel()
+        model.backend = SimpleNamespace(chat=m)
+        model.set(live=True)
+        engine = QQmlApplicationEngine()
+        engine.rootContext().setContextProperty('hud', model)
+        engine.rootContext().setContextProperty('variant', 'rail')
+        engine.load(QUrl.fromLocalFile(str(ROOT / 'qml_proto/CompactHud.qml')))
+        win = engine.rootObjects()[0]
+        QTest.qWait(100)
+
+        feed = win.findChild(QObject, 'chatPreviewFeed')
+        self.assertIsNotNone(feed)
+        self.assertEqual(feed.property('count'), 2)
+
+        rows = sorted(
+            (item for item in feed.property('contentItem').childItems()
+             if item.findChild(QObject, 'chatStripImage') is not None),
+            key=lambda item: item.property('y'),
+        )
+        self.assertEqual(len(rows), 2)
+        long_row, short_row = rows
+
+        long_img = long_row.findChild(QObject, 'chatStripImage')
+        short_img = short_row.findChild(QObject, 'chatStripImage')
+        long_label = long_row.findChild(QObject, 'chatChannelLabel')
+        long_vp = long_row.findChild(QObject, 'chatStripViewport')
+        short_vp = short_row.findChild(QObject, 'chatStripViewport')
+        long_fade = long_row.findChild(QObject, 'chatRightFade')
+        short_fade = short_row.findChild(QObject, 'chatRightFade')
+
+        self.assertEqual(long_img.property('height'), 14)
+        self.assertEqual(short_img.property('height'), 14)
+        self.assertEqual(long_label.property('width'), 29)
+        self.assertGreater(long_vp.property('contentWidth'), long_vp.property('width'))
+        self.assertTrue(long_fade.property('visible'))
+        self.assertLessEqual(short_vp.property('contentWidth'), short_vp.property('width'))
+        self.assertFalse(short_fade.property('visible'))
+
+        long_vp.setProperty('contentX', long_vp.property('contentWidth') - long_vp.property('width'))
+        QTest.qWait(20)
+        self.assertFalse(long_fade.property('visible'))
+
+        win.hide()
+        del win, engine

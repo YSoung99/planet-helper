@@ -279,6 +279,7 @@ Item {
                     width: parent.width; height: 41; radius: 6; color: "#101419"
                     visible: view.readingChat
                     ChatFeed {
+                        objectName: "chatPreviewFeed"
                         anchors.fill: parent; anchors.margins: 2; preview: true
                         entries: view.chatState ? view.chatState.lines : []
                     }
