@@ -4,6 +4,9 @@ import QtQuick.Layouts
 
 Column {
     id: view
+    signal openChat()
+    readonly property var chatState: hud.chat ? hud.chat.state : null
+    readonly property bool readingChat: !!chatState && chatState.active
     required property color fg
     required property color sub
     required property color acc
@@ -182,7 +185,7 @@ Column {
 
     RowLayout {
         width: parent.width
-        height: 118 + (hud.potionCards.length ? 5 + Math.ceil(hud.potionCards.length / 2) * 39 : 0)
+        height: Math.max(view.readingChat ? 182 : hud.chat ? 141 : 118, 118 + (hud.potionCards.length ? 5 + Math.ceil(hud.potionCards.length / 2) * 39 : 0))
         spacing: 8
 
         Panel {
@@ -241,6 +244,42 @@ Column {
                     ink: held ? view.sub : view.fg
                 }
                 DetailRow { label: "총 획득 EXP"; value: hud.totalExp }
+                Rectangle { visible: !!hud.chat; width: parent.width; height: 1; color: view.line }
+                RowLayout {
+                    visible: !!hud.chat
+                    width: parent.width; height: 24
+                    Text {
+                        text: view.chatState ? view.chatState.status : ""
+                        Layout.fillWidth: true; elide: Text.ElideRight
+                        color: view.readingChat ? view.acc : view.sub; font.pixelSize: 12
+                    }
+                    PillButton {
+                        objectName: "chatToggle"
+                        implicitHeight: 23; horizontalPadding: 9
+                        label: view.readingChat ? "끄기" : "켜기"
+                        detail: "확성기와 공지를 걸러내고 대화만 모아 봐요"
+                        onClicked: hud.chat.toggle()
+                    }
+                    PillButton {
+                        objectName: "chatExpand"
+                        implicitHeight: 23; horizontalPadding: 9
+                        label: view.chatState && view.chatState.unknown ? "새 색상 · 확인" : "필터 · 펼치기"
+                        onClicked: view.openChat()
+                    }
+                }
+                Rectangle {
+                    width: parent.width; height: 41; radius: 6; color: "#101419"
+                    visible: view.readingChat
+                    ChatFeed {
+                        anchors.fill: parent; anchors.margins: 2; preview: true
+                        entries: view.chatState ? view.chatState.lines : []
+                    }
+                    Text {
+                        anchors.centerIn: parent; color: "#abb4bf"; font.pixelSize: 11
+                        visible: !view.chatState || !view.chatState.lines.length
+                        text: "표시할 대화 대기 중"
+                    }
+                }
             }
         }
 

@@ -98,6 +98,8 @@ class LiveHud:
             self.controller.timer.setTimerType(Qt.TimerType.CoarseTimer)
             self.controller.potion_reader.capture_previews = True
             self.controller.recent_permission = self.controller.has_background_capture_permission()
+            from chat_mirror import ChatMirror
+            self.chat = ChatMirror(self.controller, data_dir)
             self.worker = threading.Thread(target=self.controller.worker, name='qml-capture', daemon=True)
             self.controller.timer.timeout.connect(self.sync)
             self.sync()
@@ -475,6 +477,8 @@ class LiveHud:
         return True
 
     def dispose(self):
+        if hasattr(self, "chat"):
+            self.chat.close()
         controller = getattr(self, 'controller', None)
         try:
             if controller is not None:

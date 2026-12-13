@@ -19,7 +19,7 @@ Window {
     readonly property bool statusWarning: hud.statusTone === "warn"
     readonly property string statusHelp: hud.statusDetail || hud.statusText
     readonly property bool narrow: rail && compact
-    readonly property real railButtonSize: narrow ? 27 : 32
+    readonly property real railButtonSize: narrow ? (hud.chat ? 22 : 27) : 32
     readonly property color fg: hud.skin.text
     readonly property color sub: hud.skin.sub
     readonly property color acc: hud.skin.accent
@@ -75,12 +75,14 @@ Window {
     Shortcut { sequence: "Shift+F10"; onActivated: tools.openMenu(Qt.point(16, 34)) }
     HudTools { id: tools; host: win }
 
+    ChatPanel { id: chatPanel }
     Loader {
         id: detailedView
         objectName: "detailedView"
         x: win.cx; y: win.cy; width: win.cw
         active: !win.compact
         sourceComponent: DetailedHud {
+            onOpenChat: hud.presentPanel(chatPanel, win)
             actionWidth: Math.max(0, win.cw - win.modeButtonSpace)
             fg: win.fg
             sub: win.sub
@@ -234,6 +236,17 @@ Window {
                 path: "M15 12A3 3 0 1 0 9 12A3 3 0 1 0 15 12"
                 extraPath: "M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M5.6 18.4l2.1-2.1M16.3 7.7l2.1-2.1"
                 onClicked: tools.openSettings()
+            }
+            HudIconButton {
+                objectName: "railChat"
+                visible: !!hud.chat
+                width: win.railButtonSize; height: width
+                anchors.horizontalCenter: parent.horizontalCenter
+                text: "채팅 필터"
+                selected: !!hud.chat && hud.chat.state.active
+                path: "M4 4h16v12h-9l-5 4v-4H4z"
+                extraPath: "M8 9h8M8 12h4"
+                onClicked: hud.presentPanel(chatPanel, win)
             }
             HudIconButton {
                 objectName: "compactRepeat"

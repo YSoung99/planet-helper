@@ -1,0 +1,158 @@
+"""Synthetic strips only. Never commit chat captures."""
+from pathlib import Path
+import sys
+import tempfile
+import threading
+from types import SimpleNamespace
+import unittest
+
+from hypothesis import given, settings, strategies as st
+from PIL import Image, ImageDraw
+from PySide6.QtCore import QObject, QUrl
+from PySide6.QtQml import QQmlApplicationEngine
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QApplication
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'qml_proto'))
+import chat_mirror as chat
+from run_compact import HudModel
+
+
+def strip(color, background='222532', length=12):
+    image = Image.new('RGB', (720, 20), '#' + background)
+    draw = ImageDraw.Draw(image)
+    for i in range(length):
+        x = i*10 + 8
+        draw.rectangle((x, 3, x+4, 16), fill='#' + color)
+    return image
+
+
+def scene():
+    image = Image.new('RGB', (780, 210), '#141619')
+    image.info.update(content_points=(780, 210), window_id=7)
+    draw = ImageDraw.Draw(image)
+    draw.rectangle((0, 125, 779, 154), fill='white')
+    draw.rectangle((0, 125, 84, 154), fill='#244066')
+    for i, row in enumerate((strip('ffffff'), strip('ffffff', 'c698ad'), strip('b0fa7d'))):
+        image.paste(row, (0, 58+20*i))
+    return image
+
+
+class ChatFilter(unittest.TestCase):
+    def test_banners_and_notice_text_are_rejected_even_with_white_badges(self):
+        for color in chat.NOTICES:
+            self.assertIsNone(chat.read_line(strip(color)))
+        for background in ('c698ad', 'dbacc0', 'd9bd2d', 'dec442'):
+            self.assertIsNone(chat.read_line(strip('ffffff', background)))
+        self.assertIsNone(chat.read_frame(Image.new('RGB', (1200, 480), 'black')))
+        self.assertEqual([line.color if line else None for line in chat.read_frame(scene())],
+                         ['ffffff', None, 'b0fa7d'])
+
+    @settings(max_examples=20, deadline=None)
+    @given(st.sampled_from(chat.DEFAULTS), st.integers(1, 120))
+    def test_broadcast_flood_never_evicts_visible_conversation(self, color, repeats):
+        history = chat.History()
+        line = chat.read_line(strip(color))
+        self.assertEqual(line.color, color)
+        def emit(rows):
+            history.append(rows, chat.DEFAULTS, [True]*7)
+        emit([None, None, line])
+        emit([None, line, None])
+        emit([line, None, None])
+        for _ in range(repeats):
+            emit([None]*3)
+        self.assertEqual(len(history.items), 1)
+        emit([None, None, line])
+        self.assertEqual(len(history.items), 2)
+
+    def test_scrolling_overlap_and_limit(self):
+        history = chat.History()
+        rows = [chat.read_line(strip(c)) for c in chat.DEFAULTS]
+        for i in range(100):
+            window = [rows[j%7] for j in range(i, i+3)]
+            history.append(window, chat.DEFAULTS, [True]*7)
+            history.append(window, chat.DEFAULTS, [True]*7)
+        self.assertEqual([item['channel'] for item in history.items], [i%7 for i in range(42, 102)])
+
+
+class ChatControls(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+
+    def setUp(self):
+        self.folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.mirror = chat.ChatMirror(SimpleNamespace(window=None), self.folder)
+        self.mirror.stop = threading.Event()
+        self.addCleanup(self.mirror.close)
+
+    def test_preferences_never_contain_messages_and_old_frames_cannot_return(self):
+        m = self.mirror
+        self.assertEqual(m.enabled, [True]*5+[False]*2)
+        lines = [chat.read_line(strip(c)) for c in (*chat.DEFAULTS, 'ff4499')]
+        m.accept(0, 42, lines, '채팅')
+        self.assertEqual(len(m.state['lines']), 5)
+        self.assertTrue(m.state['unknown'])
+        m.configure(1, 'ff4499')
+        self.assertEqual(m.state['lines'][-1]['channel'], 1)
+        m.configure(0, '')
+        self.assertFalse(any(i['channel'] == 0 for i in m.state['lines']))
+        self.assertNotIn('data:image', m.path.read_text())
+        again = chat.ChatMirror(SimpleNamespace(window=None), self.folder)
+        self.assertFalse(again.enabled[0])
+        self.assertEqual(again.colors[1], 'ff4499')
+        self.assertFalse(again.state['lines'])
+        m.close()
+        m.accept(0, 42, lines, '채팅')
+        self.assertFalse(m.state['lines'] or m.state['samples'])
+
+    def test_separate_source_clear_and_no_replay(self):
+        m = self.mirror
+        frame = chat.read_frame(scene())
+        m.accept(0, 1, frame, '채팅')
+        m.clear()
+        m.accept(0, 1, frame, '채팅')
+        self.assertFalse(m.state['lines'])
+        m.accept(0, 2, frame, '채팅')
+        self.assertEqual(len(m.state['lines']), 2)
+        m.accept(0, 3, None, '대기')
+        self.assertFalse(m.state['lines'])
+
+    def test_live_toggle_drives_worker_and_panel(self):
+        m = self.mirror
+        m.close()
+        original = Image.new('RGB', (1182, 700))
+        original.paste(scene(), (0, 490))
+        original.info.update(window_id=7, content_points=original.size)
+        closed = threading.Event()
+        class Capture:
+            def snapshot(self, roi=None):
+                return scene() if roi else original
+            def close(self):
+                closed.set()
+        m.controller = SimpleNamespace(window=None, check_permission=lambda: True, CAPTURE_OPTIONS={},
+                                       capture_module=lambda: SimpleNamespace(WindowCapture=Capture))
+        model = HudModel()
+        model.backend = SimpleNamespace(chat=m)
+        model.set(live=True)
+        engine = QQmlApplicationEngine()
+        engine.rootContext().setContextProperty('hud', model)
+        engine.rootContext().setContextProperty('variant', 'rail')
+        engine.load(QUrl.fromLocalFile(str(ROOT/'qml_proto/CompactHud.qml')))
+        win = engine.rootObjects()[0]
+        win.findChild(QObject, 'chatToggle').clicked.emit()
+        for _ in range(100):
+            QTest.qWait(20)
+            if m.state['lines']:
+                break
+        self.assertEqual(len(m.state['lines']), 2)
+        win.findChild(QObject, 'chatExpand').clicked.emit()
+        panel = win.findChild(QObject, 'chatPanel')
+        self.assertTrue(panel.isVisible())
+        panel.hide()
+        win.findChild(QObject, 'chatToggle').clicked.emit()
+        self.assertTrue(closed.wait(2))
+        self.assertFalse(m.state['lines'])
+        win.hide()
+        del win, panel, engine

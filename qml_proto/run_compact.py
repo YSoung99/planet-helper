@@ -268,6 +268,7 @@ class HudModel(QObject):
     def prepareClose(self):
         return self.backend is None or self.backend.prepare_close()
 
+    chat = Property(QObject, lambda s: getattr(s.backend, 'chat', None), constant=True)
     live = Property(bool, lambda s: s._get('live'), notify=liveChanged)
     preferences = Property('QVariantMap', lambda s: s._preferences, notify=preferencesChanged)
     skin = Property('QVariantMap', lambda s: s.LIGHT if s._preferences['resolvedTheme'] == 'light' else s.DARK,
