@@ -5,7 +5,7 @@ import os
 import random
 import time
 from pathlib import Path
-from PySide6.QtCore import QObject, QTimer, Qt, Signal
+from PySide6.QtCore import QObject, QSocketNotifier, QTimer, Qt, Signal
 from key_repeat import validated_settings, DEFAULT_SETTINGS
 from linux_repeat_core import Repeater, Keyboards, GameFocus, UInput, E, DEVICE_NAME
 
@@ -76,10 +76,13 @@ class KeyRepeatBridge(QObject):
         except (OSError,ValueError,TypeError) as exc: self.settings_error = str(exc)
         self.closing = False
         self.engine = self.keyboards = self.output = self.focus = self.lock = None
+        self._notifiers = {}
         self.state = dict(enabled=False,active=False,accessibility=True,inputMonitoring=True,
                           legacyRunning=False,status='연타 꺼짐',error='')
         self.timer = QTimer(self); self.timer.setTimerType(Qt.TimerType.PreciseTimer)
         self.timer.setInterval(5); self.timer.timeout.connect(self.poll)
+        self.scan_timer = QTimer(self); self.scan_timer.setTimerType(Qt.TimerType.CoarseTimer)
+        self.scan_timer.setInterval(2000); self.scan_timer.timeout.connect(self._refresh_devices)
         self.last_state = None
 
     def start(self, *, resume_enabled=False):
@@ -115,10 +118,73 @@ class KeyRepeatBridge(QObject):
             if not self.keyboards.devices: raise RuntimeError('사용 가능한 키보드 없음 · 입력 장치 권한과 Toshy 확인')
             self.next_scan = time.monotonic()+2
             self.state.update(legacyRunning=False,error='')
-            self.timer.start(); self.publish()
+            self._sync_notifiers()
+            self.scan_timer.start()
+            self._sync_timer()
+            self.publish()
         except Exception as exc:
             self.release(); self.state.update(enabled=False,active=False,error=str(exc),status='입력 연결 실패')
             self.publish()
+
+    def _clear_notifiers(self):
+        for notifier in self._notifiers.values():
+            try:
+                notifier.setEnabled(False)
+                notifier.deleteLater()
+            except RuntimeError:
+                pass
+        self._notifiers.clear()
+
+    def _sync_notifiers(self):
+        if not self.keyboards:
+            self._clear_notifiers()
+            return
+        active_fds = {
+            item.device.fd for item in self.keyboards.devices.values()
+            if item.grabbed and getattr(item.device, 'fd', -1) >= 0
+        }
+        for fd in list(self._notifiers):
+            if fd not in active_fds:
+                notifier = self._notifiers.pop(fd)
+                try:
+                    notifier.setEnabled(False)
+                    notifier.deleteLater()
+                except RuntimeError:
+                    pass
+        for fd in active_fds:
+            if fd not in self._notifiers:
+                notifier = QSocketNotifier(fd, QSocketNotifier.Type.Read, self)
+                notifier.activated.connect(self._on_fd_readable)
+                self._notifiers[fd] = notifier
+
+    def _sync_timer(self):
+        if not self.engine or not self.keyboards:
+            self.timer.stop()
+            return
+        pending_grab = any(not item.grabbed for item in self.keyboards.devices.values())
+        need_precise = self.engine.running or pending_grab or not self._notifiers
+        if need_precise:
+            if not self.timer.isActive():
+                self.timer.start()
+        elif self.timer.isActive():
+            self.timer.stop()
+
+    def _on_fd_readable(self, _fd=None):
+        if self.engine and self.keyboards:
+            self.poll()
+
+    def _refresh_devices(self):
+        if not self.engine or not self.keyboards:
+            self.scan_timer.stop()
+            return
+        try:
+            self.keyboards.refresh()
+            self.next_scan = time.monotonic()+2
+            self._sync_notifiers()
+            self._sync_timer()
+        except Exception as exc:
+            self.release(); self.state.update(enabled=False,active=False,error=str(exc),status='입력 오류로 정지')
+        self.publish()
 
     def poll(self):
         try:
@@ -127,12 +193,16 @@ class KeyRepeatBridge(QObject):
                 self.keyboards.refresh(); self.next_scan = time.monotonic()+2
             if not self.engine.enabled:
                 self.set_enabled(False); return
+            self._sync_notifiers()
+            self._sync_timer()
         except Exception as exc:
             self.release(); self.state.update(enabled=False,active=False,error=str(exc),status='입력 오류로 정지')
         self.publish()
 
     def release(self):
         self.timer.stop()
+        self.scan_timer.stop()
+        self._clear_notifiers()
         # Each step is independent: one failing close must never leave the X display or lock file open.
         steps = ((self.engine, lambda engine: engine.stop(disable=True)),
                  (self.keyboards, lambda keyboards: keyboards.close()),

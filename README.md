@@ -39,6 +39,13 @@ MapleStory Worlds의 메이플 플래닛에서 **경험치 획득량을 화면 �
 새 기능은 공통 파일에 넣으면 두 버전에 같이 들어가요. 플랫폼별 차이는 `qt_controller.SharedController`의
 "Platform hook" 메서드만 각 `*_app.py`에서 덮어써요.
 
+## 1.4.70 Linux 호환성 및 성능 최적화
+
+- **Rust NativeOCR 최적화**: 릴리즈 빌드 LTO/심볼 스트립과 fused linear resize + NCHW 전치 파이프라인을 적용하고, 경험치 이미지 raw 바이트 중복 복사 제거 및 ONNX Runtime 스핀 대기 비활성화로 CPU와 메모리 사용량을 낮췄습니다.
+- **Linux 캡처·Wayland/HiDPI 개선**: KDE `KWinRegionCapture`에 이벤트 기반 파이프 I/O(`add_reader` + `readinto`), HiDPI 스케일(0.5~4.0x) 지원, 1패스 RGB 디코딩과 일시 오류 복구를 적용하고, `WindowCapture`의 `mss` 지연 초기화 및 스레드별 D-Bus 정리로 리소스 누수를 방지했습니다.
+- **Linux 연타·UI 경량화**: `linux_key_repeat`를 평시 5ms 폴링에서 `QSocketNotifier` 이벤트 구동으로 전환하고 비대상 입력 장치 스캔을 캐싱했으며, KWin 블러 영역에 HiDPI DPR 스케일링을 적용했습니다.
+- **Linux 설치·업데이트 안정화**: `install-linux.sh`에 Rust NativeOCR 소스/ABI 지문 기반 자동 빌드와 `MALLOC_ARENA_MAX=2` 및 1MB 로그 로테이션을 추가하고, 업데이트 스테이징 시 오래된 `.so` 재사용을 방지했습니다.
+
 ## 1.4.69 실시간 CPU 및 UI 성능 최적화
 
 - 메소 인벤토리 탐색에 4배 다운샘플 coarse-to-fine 스캔과 8슬롯 미탐지 LRU 캐시를 적용해 평시 CPU 부하를 크게 줄였습니다.

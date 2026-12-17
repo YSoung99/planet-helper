@@ -28,7 +28,11 @@ from PIL import Image
 from unittest.mock import patch
 from types import SimpleNamespace
 
-USER_DATA = Path.home()/'Library/Application Support/Maple Planet Helper Auto Trial'
+USER_DATA = (
+    Path.home() / 'Library/Application Support/Maple Planet Helper Auto Trial'
+    if sys.platform == 'darwin'
+    else Path(os.environ.get('XDG_DATA_HOME') or Path.home() / '.local/share') / 'planet-helper'
+)
 
 
 class FileFrames:
@@ -176,7 +180,10 @@ def main():
             shutil.copytree(USER_DATA/'records/potion-icons', data/'records/potion-icons')
         import tracker
         from PySide6.QtWidgets import QApplication
-        from mac_app import Controller
+        if sys.platform == 'darwin':
+            from mac_app import Controller
+        else:
+            from linux_app import Controller
         application = QApplication.instance() or QApplication([])
         source = FileFrames(paths, args.mode == 'changing')
 
@@ -198,12 +205,12 @@ def main():
             controller.session = tracker.Session(level=controller.session.level)
             controller.generation += 1
 
+            import psutil
             worker = threading.Thread(target=controller.worker, name='worker', daemon=True)
             sampler = Sampler(args.interval or .002)
             with patch.dict(sys.modules, {'mss': SimpleNamespace(MSS=FakeMss)}):
                 started = time.monotonic()
                 cpu_started = time.process_time()
-                import psutil
                 before = {t.id: t.user_time+t.system_time for t in psutil.Process().threads()}
                 worker.start()
                 if args.interval: sampler.start()

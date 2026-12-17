@@ -51,6 +51,10 @@ set -eu
 app_dir="$app_dir"
 cd "\$app_dir"
 export PYTHONUNBUFFERED=1
+export MALLOC_ARENA_MAX="\${MALLOC_ARENA_MAX:-2}"
+if [ -f "\$app_dir/launch-qml.log" ] && [ "\$(wc -c < "\$app_dir/launch-qml.log" 2>/dev/null || echo 0)" -gt 1048576 ]; then
+    mv -f "\$app_dir/launch-qml.log" "\$app_dir/launch-qml.log.prev"
+fi
 exec "\$app_dir/.venv/bin/python" "\$app_dir/qml_proto/qml_linux_updates.py" launch "\$app_dir" "\$@" >>"\$app_dir/launch-qml.log" 2>&1
 EOF
 chmod +x "$HOME/.local/bin/planet-helper-qml"

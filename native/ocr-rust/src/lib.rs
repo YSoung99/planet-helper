@@ -42,7 +42,7 @@ static NORM_LUT: LazyLock<[f32; 256]> =
 
 impl Model {
     #[cfg(not(target_os = "macos"))]
-    fn load(environment: &Environment, path: &Path) -> Result<Self, Failure> {
+    fn load(environment: &Environment, path: &Path, intra_threads: usize) -> Result<Self, Failure> {
         let session = Session::builder(environment)?
             .with_auto_device(AutoDevicePolicy::PreferCPU)
             .map_err(|error| error.to_string())?
@@ -52,7 +52,7 @@ impl Model {
             .map_err(|error| error.to_string())?
             .with_memory_pattern(false)
             .map_err(|error| error.to_string())?
-            .with_intra_threads(2)
+            .with_intra_threads(intra_threads)
             .map_err(|error| error.to_string())?
             .with_inter_threads(1)
             .map_err(|error| error.to_string())?
@@ -87,23 +87,8 @@ impl Model {
         // RapidOCR uses cv2.INTER_LINEAR, which samples four neighbors even
         // when shrinking. imageops::Triangle antialiases over a larger area
         // and erases the thin classic HUD strokes before inference.
-        let resized = resize_linear(image, resized_width as u32, MODEL_HEIGHT as u32);
-        let plane = MODEL_HEIGHT * width;
-        let norm = &*NORM_LUT;
-        let mut input = vec![0.0_f32; 3 * plane];
-        let (r_plane, gb_plane) = input.split_at_mut(plane);
-        let (g_plane, b_plane) = gb_plane.split_at_mut(plane);
-        let src_row_bytes = resized_width * 3;
-        for (y, row) in resized.as_raw().chunks_exact(src_row_bytes).enumerate() {
-            let dst_offset = y * width;
-            for (x, rgb) in row.chunks_exact(3).enumerate() {
-                let offset = dst_offset + x;
-                // Callers pass RGB arrays to both NativeOcr and RapidOCR.
-                r_plane[offset] = norm[usize::from(rgb[0])];
-                g_plane[offset] = norm[usize::from(rgb[1])];
-                b_plane[offset] = norm[usize::from(rgb[2])];
-            }
-        }
+        // Fuse linear resize + NORM_LUT planar transpose into one pass with no intermediate image.
+        let input = resize_linear_to_nchw(image, resized_width, width, MODEL_HEIGHT);
         self.infer(input, width)
     }
 
@@ -136,30 +121,85 @@ impl Model {
     }
 }
 
-fn resize_linear(image: &RgbImage, width: u32, height: u32) -> RgbImage {
-    fn coordinate(index: u32, source: u32, target: u32) -> (usize, usize, i64) {
-        let position = (f64::from(index) + 0.5) * f64::from(source) / f64::from(target) - 0.5;
-        let left = position.floor();
-        let fraction = ((position - left) * 2048.0).round_ties_even() as i64;
-        (
-            left.max(0.0).min(f64::from(source - 1)) as usize,
-            (left + 1.0).max(0.0).min(f64::from(source - 1)) as usize,
-            fraction,
-        )
+fn linear_coordinate(index: u32, source: u32, target: u32) -> (usize, usize, i64) {
+    let position = (f64::from(index) + 0.5) * f64::from(source) / f64::from(target) - 0.5;
+    let left = position.floor();
+    let fraction = ((position - left) * 2048.0).round_ties_even() as i64;
+    (
+        left.max(0.0).min(f64::from(source - 1)) as usize,
+        (left + 1.0).max(0.0).min(f64::from(source - 1)) as usize,
+        fraction,
+    )
+}
+
+fn resize_linear_to_nchw(
+    image: &RgbImage,
+    resized_width: usize,
+    padded_width: usize,
+    height: usize,
+) -> Vec<f32> {
+    let src_w = image.width();
+    let src_h = image.height();
+    let src_stride = src_w as usize * 3;
+    let src = image.as_raw();
+    let x_lut: Vec<(usize, usize, i64, i64)> = (0..resized_width as u32)
+        .map(|x| {
+            let (x0, x1, fx) = linear_coordinate(x, src_w, resized_width as u32);
+            (x0 * 3, x1 * 3, fx, 2048 - fx)
+        })
+        .collect();
+    let y_lut: Vec<(usize, usize, i64, i64)> = (0..height as u32)
+        .map(|y| {
+            let (y0, y1, fy) = linear_coordinate(y, src_h, height as u32);
+            (y0 * src_stride, y1 * src_stride, fy, 2048 - fy)
+        })
+        .collect();
+    let plane = height * padded_width;
+    let norm = &*NORM_LUT;
+    let mut input = vec![0.0_f32; 3 * plane];
+    let (r_plane, gb_plane) = input.split_at_mut(plane);
+    let (g_plane, b_plane) = gb_plane.split_at_mut(plane);
+    for (y, &(y0_off, y1_off, fy, fy_inv)) in y_lut.iter().enumerate() {
+        let row0 = &src[y0_off..y0_off + src_stride];
+        let row1 = &src[y1_off..y1_off + src_stride];
+        let dst_row = y * padded_width;
+        let r_dst = &mut r_plane[dst_row..dst_row + resized_width];
+        let g_dst = &mut g_plane[dst_row..dst_row + resized_width];
+        let b_dst = &mut b_plane[dst_row..dst_row + resized_width];
+        for (x, &(x0_off, x1_off, fx, fx_inv)) in x_lut.iter().enumerate() {
+            let r0 = i64::from(row0[x0_off]) * fx_inv + i64::from(row0[x1_off]) * fx;
+            let r1 = i64::from(row1[x0_off]) * fx_inv + i64::from(row1[x1_off]) * fx;
+            let r = ((r0 * fy_inv + r1 * fy + (1 << 21)) >> 22) as u8;
+            let g0 = i64::from(row0[x0_off + 1]) * fx_inv + i64::from(row0[x1_off + 1]) * fx;
+            let g1 = i64::from(row1[x0_off + 1]) * fx_inv + i64::from(row1[x1_off + 1]) * fx;
+            let g = ((g0 * fy_inv + g1 * fy + (1 << 21)) >> 22) as u8;
+            let b0 = i64::from(row0[x0_off + 2]) * fx_inv + i64::from(row0[x1_off + 2]) * fx;
+            let b1 = i64::from(row1[x0_off + 2]) * fx_inv + i64::from(row1[x1_off + 2]) * fx;
+            let b = ((b0 * fy_inv + b1 * fy + (1 << 21)) >> 22) as u8;
+            // Callers pass RGB arrays to both NativeOcr and RapidOCR.
+            r_dst[x] = norm[usize::from(r)];
+            g_dst[x] = norm[usize::from(g)];
+            b_dst[x] = norm[usize::from(b)];
+        }
     }
+    input
+}
+
+#[cfg(test)]
+fn resize_linear(image: &RgbImage, width: u32, height: u32) -> RgbImage {
     let src_w = image.width();
     let src_h = image.height();
     let src_stride = src_w as usize * 3;
     let src = image.as_raw();
     let x_lut: Vec<(usize, usize, i64)> = (0..width)
         .map(|x| {
-            let (x0, x1, fx) = coordinate(x, src_w, width);
+            let (x0, x1, fx) = linear_coordinate(x, src_w, width);
             (x0 * 3, x1 * 3, fx)
         })
         .collect();
     let y_lut: Vec<(usize, usize, i64)> = (0..height)
         .map(|y| {
-            let (y0, y1, fy) = coordinate(y, src_h, height);
+            let (y0, y1, fy) = linear_coordinate(y, src_h, height);
             (y0 * src_stride, y1 * src_stride, fy)
         })
         .collect();
@@ -188,14 +228,17 @@ fn decode<T>(probabilities: &[T], alphabet: &[String], value: impl Fn(&T) -> f32
     let mut text = String::new();
     for step in probabilities.chunks_exact(alphabet.len()) {
         let mut best = 0;
-        for (index, score) in step.iter().enumerate().skip(1) {
-            if value(score) > value(&step[best]) {
+        let mut best_score = value(&step[0]);
+        for (index, item) in step.iter().enumerate().skip(1) {
+            let score = value(item);
+            if score > best_score {
                 best = index;
+                best_score = score;
             }
         }
         if best != previous && best != 0 {
             text.push_str(&alphabet[best]);
-            sum += (f64::from(value(&step[best])) * 100_000.0).round() / 100_000.0;
+            sum += (f64::from(best_score) * 100_000.0).round() / 100_000.0;
             count += 1;
         }
         previous = best;
@@ -287,10 +330,12 @@ fn enhance(image: &RgbImage, filter: Filter) -> RgbImage {
             }
         })
     };
-    let mut out = Vec::with_capacity(raw.len());
-    for value in pixels {
+    let mut out = vec![0u8; raw.len()];
+    for (value, dst) in pixels.into_iter().zip(out.chunks_exact_mut(3)) {
         let mapped = lut[usize::from(value)];
-        out.extend_from_slice(&[mapped, mapped, mapped]);
+        dst[0] = mapped;
+        dst[1] = mapped;
+        dst[2] = mapped;
     }
     RgbImage::from_raw(image.width(), image.height(), out).unwrap()
 }
@@ -319,12 +364,19 @@ fn prepare(image: &RgbImage, filter: Filter, scale: u32) -> RgbImage {
         enhanced
     };
     let margin = scale * 5;
-    let mut padded = RgbImage::new(
-        enlarged.width() + 2 * margin,
-        enlarged.height() + 2 * margin,
-    );
-    imageops::replace(&mut padded, enlarged.as_ref(), i64::from(margin), i64::from(margin));
-    padded
+    let dst_w = enlarged.width() + 2 * margin;
+    let dst_h = enlarged.height() + 2 * margin;
+    let mut out = vec![0u8; dst_w as usize * dst_h as usize * 3];
+    let src_stride = enlarged.width() as usize * 3;
+    let dst_stride = dst_w as usize * 3;
+    let x_off = margin as usize * 3;
+    let src_raw = enlarged.as_raw();
+    for y in 0..enlarged.height() as usize {
+        let s = y * src_stride;
+        let d = (y + margin as usize) * dst_stride + x_off;
+        out[d..d + src_stride].copy_from_slice(&src_raw[s..s + src_stride]);
+    }
+    RgbImage::from_raw(dst_w, dst_h, out).unwrap()
 }
 
 struct Reading {
@@ -656,9 +708,9 @@ impl Recognizer {
             })
             .as_ref()
             .map_err(|error| PyRuntimeError::new_err(error.clone()))?;
-        let medium = Model::load(environment, Path::new(medium)).map_err(runtime_error)?;
+        let medium = Model::load(environment, Path::new(medium), 2).map_err(runtime_error)?;
         let fast = fast
-            .map(|file| Model::load(environment, Path::new(file)))
+            .map(|file| Model::load(environment, Path::new(file), 1))
             .transpose()
             .map_err(runtime_error)?;
         Ok(Self {
@@ -1080,6 +1132,35 @@ mod tests {
                     ref_enhance(img, filter).as_raw()
                 );
             }
+        }
+    }
+
+    #[test]
+    fn fused_nchw_resize_matches_reference() {
+        for (sw, sh, rw, pw, dh) in [(73, 29, 119, 120, 48), (180, 27, 320, 320, 48), (40, 20, 96, 320, 48)] {
+            let src = RgbImage::from_fn(sw, sh, |x, y| {
+                Rgb([
+                    ((x * 37 + y * 13) % 256) as u8,
+                    ((x * 19 + y * 53 + 7) % 256) as u8,
+                    ((x * 11 + y * 29 + 91) % 256) as u8,
+                ])
+            });
+            let fused = resize_linear_to_nchw(&src, rw, pw, dh);
+            let resized = resize_linear(&src, rw as u32, dh as u32);
+            let plane = dh * pw;
+            let norm = &*NORM_LUT;
+            let mut expected = vec![0.0_f32; 3 * plane];
+            let (r_p, gb_p) = expected.split_at_mut(plane);
+            let (g_p, b_p) = gb_p.split_at_mut(plane);
+            for (y, row) in resized.as_raw().chunks_exact(rw * 3).enumerate() {
+                let dst_offset = y * pw;
+                for (x, rgb) in row.chunks_exact(3).enumerate() {
+                    r_p[dst_offset + x] = norm[usize::from(rgb[0])];
+                    g_p[dst_offset + x] = norm[usize::from(rgb[1])];
+                    b_p[dst_offset + x] = norm[usize::from(rgb[2])];
+                }
+            }
+            assert_eq!(fused, expected, "mismatch for {sw}x{sh} -> {rw}/{pw}x{dh}");
         }
     }
 }

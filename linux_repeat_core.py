@@ -268,6 +268,7 @@ class Keyboards:
         self.devices = {}
         self.paths = paths
         self.ready_delay = ready_delay
+        self._ignored = {}  # path -> (st_ino, st_rdev) of non-matching input nodes
         self.refresh()
 
     @property
@@ -288,19 +289,38 @@ class Keyboards:
         # Wait for its output even during login, when that device is not ready.
         # Otherwise startup order can bypass all Toshy shortcuts until logout.
         toshy_configured = (Path.home() / '.config/toshy/toshy_config.py').is_file()
+        ignored = getattr(self, '_ignored', None)
+        if ignored is None:
+            ignored = {}
+            self._ignored = ignored
+        for stale in list(ignored):
+            if stale not in paths:
+                ignored.pop(stale, None)
         for path, item in list(self.devices.items()):
             if toshy_configured and item.device.name != TOSHY_DEVICE_NAME:
                 self.remove(path)
         for path in paths - self.devices.keys():
+            node_sig = None
+            try:
+                st = os.stat(path)
+                node_sig = (st.st_ino, st.st_rdev, toshy_configured)
+                if ignored.get(path) == node_sig:
+                    continue
+            except OSError:
+                pass
             dev = None
             try:
                 dev = InputDevice(path)
                 if toshy_configured and dev.name != TOSHY_DEVICE_NAME:
+                    if node_sig is not None:
+                        ignored[path] = node_sig
                     dev.close()
                     continue
                 caps = dev.capabilities().get(E.EV_KEY, [])
                 if (dev.name == DEVICE_NAME or dev.name.startswith(RELAY_PREFIX)
                         or E.KEY_A not in caps or E.KEY_F8 not in caps):
+                    if node_sig is not None:
+                        ignored[path] = node_sig
                     dev.close()
                     continue
                 if dev.active_keys():
@@ -310,6 +330,7 @@ class Keyboards:
                 # final virtual keyboard instead; do not change its settings.
                 dev.grab()
                 dev.ungrab()
+                ignored.pop(path, None)
                 self.devices[path] = CapturedKeyboard(dev, self.ready_delay)
             except OSError:
                 if dev is not None:

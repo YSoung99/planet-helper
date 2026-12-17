@@ -187,16 +187,36 @@ class LinuxUpdateBackend:
                 tar.extractall(destination, filter='data')
             archive.unlink()
             native_ext = self.root / '_planet_ocr.so'
+            stamp_file = '.planet-ocr-stamp.json'
+            copied_native = False
             if native_ext.is_file() and not (destination / '_planet_ocr.so').exists():
+                import native_ocr
+                dest_stamp = native_ocr.ocr_source_stamp(destination)
+                root_stamp = None
                 try:
-                    shutil.copy2(native_ext, destination / '_planet_ocr.so')
-                except OSError:
+                    root_stamp = json.loads((self.root / stamp_file).read_text(encoding='utf-8'))
+                except (OSError, ValueError):
                     pass
+                # Copy directly when the destination has no Rust sources or its source/ABI stamp matches.
+                if dest_stamp is None or root_stamp == dest_stamp:
+                    try:
+                        shutil.copy2(native_ext, destination / '_planet_ocr.so')
+                        if dest_stamp is not None and (self.root / stamp_file).is_file():
+                            shutil.copy2(self.root / stamp_file, destination / stamp_file)
+                        copied_native = True
+                    except OSError:
+                        pass
             env = dict(os.environ, PLANET_HELPER_PYTHON=sys.executable)
             if self.layout.qml:
                 env['PLANET_HELPER_SKIP_RUST_BUILD'] = '1'
             subprocess.run(['/bin/bash', str(destination / self.layout.installer), '--prepare'],
                            check=True, capture_output=True, timeout=600, env=env)
+            # If cargo was unavailable to build a fresh extension, fall back to the root extension.
+            if not copied_native and native_ext.is_file() and not (destination / '_planet_ocr.so').exists():
+                try:
+                    shutil.copy2(native_ext, destination / '_planet_ocr.so')
+                except OSError:
+                    pass
             self.layout.entry(self.root, destination.name)
             python = str(destination / '.venv/bin/python')
             checked = subprocess.run([python, '-c', 'import tracker; print(tracker.APP_VERSION)'],

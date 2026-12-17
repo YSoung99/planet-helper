@@ -9,6 +9,25 @@ import threading
 from types import SimpleNamespace
 
 
+def ocr_source_stamp(resources, *, python_version=None, machine=None):
+    """Fingerprint native/ocr-rust sources and Python ABI so stale .so binaries are rebuilt."""
+    import platform
+    root = Path(resources) / 'native' / 'ocr-rust'
+    digest = hashlib.sha256()
+    found = False
+    for rel in ('Cargo.toml', 'Cargo.lock', 'src/lib.rs'):
+        path = root / rel
+        if path.is_file():
+            found = True
+            digest.update(rel.encode('utf-8') + b'\0')
+            digest.update(path.read_bytes())
+    if not found:
+        return None
+    py_ver = python_version or f'{sys.version_info.major}.{sys.version_info.minor}'
+    arch = machine or platform.machine()
+    return {'source_sha256': digest.hexdigest(), 'python': py_ver, 'machine': arch}
+
+
 def _rejected_ocr_sha256(resources):
     try:
         data = json.loads((Path(resources) / '.planet-ocr-rejected.json').read_text(encoding='utf-8'))
@@ -209,15 +228,16 @@ class NativeOcr:
         text, score = result
         return SimpleNamespace(txts=(text,), scores=(score,))
 
-    def read_exp(self, rgb, total, *, allow_fast=True):
+    def read_exp(self, rgb, total, *, allow_fast=True, raw_bytes=None):
+        payload = raw_bytes if raw_bytes is not None else rgb.tobytes()
         with self.lock:
             try:
-                result = self.recognizer.experience(rgb.tobytes(), rgb.width, rgb.height, total, allow_fast)
+                result = self.recognizer.experience(payload, rgb.width, rgb.height, total, allow_fast)
             except TypeError:
                 # An older extension cannot promise a medium-only reading.
                 if not allow_fast:
                     raise
-                result = self.recognizer.experience(rgb.tobytes(), rgb.width, rgb.height, total)
+                result = self.recognizer.experience(payload, rgb.width, rgb.height, total)
             getter = getattr(self.recognizer, 'last_scored_readings', None)
             scored = getter() if callable(getter) else None
             self.last_scored_readings = scored if isinstance(scored, list) else None

@@ -21,7 +21,7 @@ def pixel_rect(roi,width,height):
 class WindowCapture:
     def __init__(self, *, require_active=False):
         self.display=display.Display(); self.root=self.display.screen().root
-        self.capture=mss.MSS()
+        self._capture = None
         self.require_active = require_active
         info = self.display.display.info
         self.composite_depths = {
@@ -33,6 +33,16 @@ class WindowCapture:
         self.client_list_atom = self.display.intern_atom('_NET_CLIENT_LIST')
         self.active_window_atom = self.display.intern_atom('_NET_ACTIVE_WINDOW')
         self._cached_wid = None
+
+    @property
+    def capture(self):
+        if self._capture is None:
+            self._capture = mss.MSS()
+        return self._capture
+
+    @capture.setter
+    def capture(self, value):
+        self._capture = value
 
     def _inspect_msw(self, wid):
         """Return (window, bounds, status) where status is 'visible', 'hidden', or 'other'."""
@@ -155,4 +165,10 @@ class WindowCapture:
         return frame, full
 
     def close(self):
-        self.capture.close(); self.display.close()
+        if self._capture is not None:
+            try:
+                self._capture.close()
+            finally:
+                self._capture = None
+        tracker.close_capture_backend()
+        self.display.close()

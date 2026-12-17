@@ -67,6 +67,7 @@ def _get_engine():
                 'Det.limit_type': 'max', 'Det.limit_side_len': 1600,
                 'Rec.lang_type': LangRec.KOREAN, 'Rec.ocr_version': OCRVersion.PPOCRV5,
                 'Rec.model_type': ModelType.MOBILE, 'Rec.model_path': str(models/KOREAN_MODEL),
+                'Rec.rec_batch_num': 1,
                 'EngineConfig.onnxruntime.enable_cpu_mem_arena': False,
                 'EngineConfig.onnxruntime.intra_op_num_threads': 1,
                 'EngineConfig.onnxruntime.inter_op_num_threads': 1})

@@ -22,7 +22,14 @@ def apply_kwin_blur(widget, radius):
     from Xlib import Xatom, display
     import liquid_glass
 
-    region = liquid_glass.rounded_blur_region(widget.width(), widget.height(), radius)
+    dpr_fn = getattr(widget, 'devicePixelRatio', None)
+    dpr = float(dpr_fn()) if callable(dpr_fn) else 1.0
+    if not dpr > 0:
+        dpr = 1.0
+    width = round(widget.width() * dpr)
+    height = round(widget.height() * dpr)
+    scaled_radius = round(radius * dpr)
+    region = liquid_glass.rounded_blur_region(width, height, scaled_radius)
     if not region:
         return False
     connection = display.Display()

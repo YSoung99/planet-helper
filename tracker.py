@@ -30,7 +30,7 @@ RESOURCES = Path(getattr(sys, '_MEIPASS', Path(__file__).resolve().parent))
 BASE = Path(os.environ.get('PLANET_EXP_DATA_DIR') or (
     Path.home()/'Library'/'Application Support'/'Maple Planet Helper Auto Trial'
     if sys.platform == 'darwin' else Path(__file__).resolve().parent))
-APP_VERSION = '1.4.69'
+APP_VERSION = '1.4.70'
 MAX_BOUNDARY_GAP = 10.0
 BURNING_MAX_LEVEL = 120  # Planet Up & Up grants one bonus level, capped at 120.
 CHART_MINUTES = 12
@@ -327,6 +327,10 @@ def _digit_reading(text, total):
 
 class KWinRegionCapture:
     """KDE's public region API, with no desktop identity spoofing or permission changes."""
+    MAX_BUFFER_BYTES = 128_000_000  # Up to 8K / HiDPI 4K RGBA captures.
+    _PIPE_SIZE = 1024 * 1024
+    _F_SETPIPE_SZ = 1031
+
     def __init__(self):
         import asyncio
         from dbus_fast.aio import MessageBus
@@ -335,7 +339,7 @@ class KWinRegionCapture:
         async def connect():
             return await MessageBus(bus_type=BusType.SESSION, negotiate_unix_fd=True).connect()
         try:
-            self.bus = self.loop.run_until_complete(__import__('asyncio').wait_for(connect(),2))
+            self.bus = self.loop.run_until_complete(asyncio.wait_for(connect(), 2))
         except Exception:
             self.loop.close()
             raise
@@ -345,51 +349,112 @@ class KWinRegionCapture:
 
     async def _grab(self, region):
         import asyncio
+        import io
+        import math
         from dbus_fast import Message, MessageType
         from PIL import Image
         reader, writer = os.pipe()
         os.set_blocking(reader, False)
+        writer_open = True
         try:
+            try:
+                import fcntl
+                fcntl.fcntl(writer, self._F_SETPIPE_SZ, self._PIPE_SIZE)
+            except (ImportError, OSError):
+                pass
             reply = await asyncio.wait_for(self.bus.call(Message(destination='org.kde.KWin',
                 path='/org/kde/KWin/ScreenShot2', interface='org.kde.KWin.ScreenShot2', member='CaptureArea',
                 signature='iiuua{sv}h', body=[region['left'],region['top'],region['width'],region['height'],{},0],
                 unix_fds=[writer])), 2)
+            os.close(writer)
+            writer_open = False
             if reply.message_type == MessageType.ERROR:
                 raise RuntimeError(f'KDE capture unavailable: {reply.error_name}')
             meta = {key:value.value for key,value in reply.body[0].items()}
-            if meta.get('type') != 'raw' or abs(meta.get('scale',1)-1)>0.001:
+            scale = float(meta.get('scale', 1))
+            if meta.get('type') != 'raw' or not math.isfinite(scale) or not 0.5 <= scale <= 4.0:
                 raise RuntimeError('Unsupported KDE capture scale or type')
             width,height,stride = int(meta['width']),int(meta['height']),int(meta['stride'])
-            if width<=0 or height<=0 or stride*height>16000000:
+            if width<=0 or height<=0 or stride < width * 4 or stride*height > self.MAX_BUFFER_BYTES:
                 raise RuntimeError('Invalid KDE capture dimensions')
             expected = stride*height
-            deadline = self.loop.time()+2
-            data = bytearray()
-            while len(data)<expected:
+            data = bytearray(expected)
+            view = memoryview(data)
+            pos = 0
+            loop = self.loop
+            done = loop.create_future()
+            stream = io.FileIO(reader, mode='rb', closefd=False)
+
+            def on_readable():
+                nonlocal pos
                 try:
-                    chunk = os.read(reader, expected-len(data))
-                    if chunk: data.extend(chunk)
-                except BlockingIOError:
-                    pass
-                if len(data)>=expected: break
-                if self.loop.time()>deadline: raise TimeoutError('KDE image transfer timed out')
-                await asyncio.sleep(.001)
-            modes = {16:'RGBX',17:'RGBA',18:'RGBA'}
-            if os.sys.byteorder=='little': modes.update({4:'BGRX',5:'BGRA',6:'BGRA'})
+                    while pos < expected:
+                        read_len = stream.readinto(view[pos:])
+                        if read_len is None:
+                            return
+                        if read_len == 0:
+                            if not done.done():
+                                done.set_exception(EOFError('KDE image transfer ended early'))
+                            return
+                        pos += read_len
+                    if not done.done():
+                        done.set_result(None)
+                except Exception as exc:
+                    if not done.done():
+                        done.set_exception(exc)
+
+            loop.add_reader(reader, on_readable)
+            try:
+                on_readable()
+                if not done.done():
+                    try:
+                        await asyncio.wait_for(done, 2)
+                    except asyncio.TimeoutError as exc:
+                        raise TimeoutError('KDE image transfer timed out') from exc
+            finally:
+                loop.remove_reader(reader)
+                stream.close()
+            # Desktop compositor captures are opaque; decode 32-bit pixels to RGB in one pass.
+            modes = {16:'RGBX',17:'RGBX',18:'RGBX'}
+            if os.sys.byteorder=='little': modes.update({4:'BGRX',5:'BGRX',6:'BGRX'})
             mode = modes.get(int(meta['format']))
             if mode is None: raise RuntimeError('Unsupported KDE image format')
-            if mode in ('RGBA','BGRA'):
-                return Image.frombytes('RGBA',(width,height),bytes(data),'raw',mode,stride,1).convert('RGB')
-            return Image.frombytes('RGB',(width,height),bytes(data),'raw',mode,stride,1)
+            return Image.frombytes('RGB', (width, height), view, 'raw', mode, stride, 1)
         finally:
-            os.close(reader);os.close(writer)
+            os.close(reader)
+            if writer_open:
+                os.close(writer)
 
     def close(self):
         import asyncio
         if self.loop.is_closed(): return
-        self.bus.disconnect()
-        self.loop.run_until_complete(asyncio.sleep(0))
-        self.loop.close()
+        try:
+            self.bus.disconnect()
+            self.loop.run_until_complete(asyncio.sleep(0))
+        except Exception:
+            pass
+        finally:
+            self.loop.close()
+
+
+_KWIN_PERMANENT_ERRORS = (
+    'AccessDenied',
+    'UnknownInterface',
+    'UnknownObject',
+    'ServiceUnknown',
+    'Unsupported KDE',
+)
+
+
+def close_capture_backend():
+    """Close any thread-local KDE capture backend so stopping worker/chat threads leaks no D-Bus FDs."""
+    backend = getattr(_capture_state, 'backend', None)
+    if backend is not None:
+        delattr(_capture_state, 'backend')
+        try:
+            backend.close()
+        except Exception:
+            pass
 
 
 _capture_state = threading.local()
@@ -448,6 +513,10 @@ def configure_rapidocr_sessions():
         sess_opt = orig(cfg)
         if not getattr(sess_opt, 'enable_cpu_mem_arena', True):
             sess_opt.enable_mem_pattern = False
+        try:
+            sess_opt.add_session_config_entry('session.intra_op.allow_spinning', '0')
+        except Exception:
+            pass
         return sess_opt
 
     _init_sess_opts.__func__._planet_mem_pattern_patched = True
@@ -558,10 +627,11 @@ def capture_image(capture, region):
                 frame.info['capture_backend'] = 'kwin-region'
                 return frame
             except Exception as exc:
-                _capture_state.disabled = True
-                _capture_state.reason = str(exc)
-                if hasattr(_capture_state,'backend'):
-                    _capture_state.backend.close()
+                reason = str(exc)
+                _capture_state.reason = reason
+                close_capture_backend()
+                if any(token in reason for token in _KWIN_PERMANENT_ERRORS):
+                    _capture_state.disabled = True
         if not shutil.which('spectacle'):
             raise RuntimeError('Wayland 캡처에는 Spectacle이 필요함')
         with tempfile.TemporaryDirectory(prefix='planet-exp-') as folder:
@@ -680,7 +750,8 @@ class LineReader:
     def read(self, image, observed_at, force=False, *, level=None, allow_fast=True):
         import numpy as np
         from PIL import Image, ImageOps
-        digest = hashlib.blake2b(image.tobytes(), digest_size=16).digest()
+        raw_bytes = image.tobytes()
+        digest = hashlib.blake2b(raw_bytes, digest_size=16).digest()
         key = (image.mode, image.size, digest, level)
         if not force and allow_fast:
             hit = self._result_cache.get(key)
@@ -712,9 +783,18 @@ class LineReader:
                     owner.last_scored_readings = None if scored is None else list(scored)
             else:
                 rgb_image = image if image.mode == 'RGB' else image.convert('RGB')
+                rgb_raw = raw_bytes if image.mode == 'RGB' else None
                 try:
-                    value, score, raw, self.last_readings = self.native(
-                        rgb_image, EXP_TABLE.get(level), allow_fast=use_fast)
+                    if rgb_raw is not None:
+                        try:
+                            value, score, raw, self.last_readings = self.native(
+                                rgb_image, EXP_TABLE.get(level), allow_fast=use_fast, raw_bytes=rgb_raw)
+                        except TypeError:
+                            value, score, raw, self.last_readings = self.native(
+                                rgb_image, EXP_TABLE.get(level), allow_fast=use_fast)
+                    else:
+                        value, score, raw, self.last_readings = self.native(
+                            rgb_image, EXP_TABLE.get(level), allow_fast=use_fast)
                 except TypeError:
                     if use_fast:
                         value, score, raw, self.last_readings = self.native(
@@ -1786,15 +1866,27 @@ class MeasurementCore:
                                                image.info.get('window_region'), image.info.get('detected_level'),
                                                image.info.get('ui_kind'), image.info.get('capture_backend'), image.size)
                             pixels = np.asarray(image)
-                            r = pixels[:, :, 0]
-                            g = pixels[:, :, 1]
-                            orange_cand = (r > 130) & (g > 60) & (pixels[:, :, 2] < 80)
-                            if int(np.count_nonzero(orange_cand)) * 50 > orange_cand.size:
-                                rc = r[orange_cand].astype(np.uint16)
-                                gc = g[orange_cand].astype(np.uint16)
-                                orange = int(np.count_nonzero(rc * 10 > gc * 11)) / orange_cand.size
-                            else:
-                                orange = 0.0
+                            orange_hits = 0
+                            try:
+                                import cv2
+                                orange_mask = cv2.inRange(pixels, (131, 61, 0), (255, 255, 79))
+                                if cv2.countNonZero(orange_mask) * 50 > orange_mask.size:
+                                    orange_cand = orange_mask > 0
+                                    rc = pixels[:, :, 0][orange_cand].astype(np.uint16)
+                                    gc = pixels[:, :, 1][orange_cand].astype(np.uint16)
+                                    orange = int(np.count_nonzero(rc * 10 > gc * 11)) / orange_mask.size
+                                else:
+                                    orange = 0.0
+                            except ImportError:
+                                r = pixels[:, :, 0]
+                                g = pixels[:, :, 1]
+                                orange_cand = (r > 130) & (g > 60) & (pixels[:, :, 2] < 80)
+                                if int(np.count_nonzero(orange_cand)) * 50 > orange_cand.size:
+                                    rc = r[orange_cand].astype(np.uint16)
+                                    gc = g[orange_cand].astype(np.uint16)
+                                    orange = int(np.count_nonzero(rc * 10 > gc * 11)) / orange_cand.size
+                                else:
+                                    orange = 0.0
                             blank = not usable_image(image)
                             if blank or orange>.02:
                                 value,score,raw,reused = None,0,'화면/설명창 가림 · 판독 보류',False
